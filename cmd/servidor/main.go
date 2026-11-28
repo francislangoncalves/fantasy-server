@@ -13,6 +13,7 @@ import (
 	"fantasy/servidor/internal/auth"
 	"fantasy/servidor/internal/banco"
 	"fantasy/servidor/internal/config"
+	"fantasy/servidor/internal/mundo"
 	"fantasy/servidor/internal/personagem"
 	"fantasy/servidor/internal/rede"
 )
@@ -47,7 +48,9 @@ func rodar() error {
 	if err != nil {
 		return err
 	}
-	srv, err := rede.NovoServidor(servicoAuth, personagem.NovoServico(db), auditoria.Novo(db), cfg.CertArquivo, cfg.ChaveArquivo, cfg.MaxConexoesPorIP)
+	vila := mundo.Novo(&mundo.VilaInicial)
+	go vila.Rodar(ctx)
+	srv, err := rede.NovoServidor(servicoAuth, personagem.NovoServico(db), vila, auditoria.Novo(db), cfg.CertArquivo, cfg.ChaveArquivo, cfg.MaxConexoesPorIP)
 	if err != nil {
 		return err
 	}

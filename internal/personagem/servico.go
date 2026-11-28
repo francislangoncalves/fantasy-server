@@ -148,6 +148,12 @@ func (s *Servico) Escolher(ctx context.Context, contaID, personagemID int64) (Pe
 	return p, err
 }
 
+// SalvarPosicao grava onde o personagem estava ao sair do jogo.
+func (s *Servico) SalvarPosicao(ctx context.Context, id int64, x, z float64) error {
+	_, err := s.db.Exec(ctx, `UPDATE personagens SET pos_x = $2, pos_z = $3 WHERE id = $1`, id, x, z)
+	return err
+}
+
 // ErroConhecido diz se o erro pode ser mostrado ao jogador.
 func ErroConhecido(err error) bool {
 	for _, e := range []error{ErrNomeInvalido, ErrNomeReservado, ErrNomeEmUso, ErrClasseInvalida, ErrLimite, ErrNaoEncontrado} {

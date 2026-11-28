@@ -27,6 +27,7 @@ package rede
 
 import (
 	"fantasy/servidor/internal/jogo"
+	"fantasy/servidor/internal/mundo"
 	"fantasy/servidor/internal/personagem"
 )
 
@@ -41,6 +42,10 @@ type Pedido struct {
 	Nome         string `json:"nome,omitempty"`
 	Classe       string `json:"classe,omitempty"`
 	PersonagemID int64  `json:"personagem_id,omitempty"`
+
+	// Movimento: direção desejada (cada eixo de -1 a 1)
+	DX float64 `json:"dx,omitempty"`
+	DZ float64 `json:"dz,omitempty"`
 }
 
 type Resposta struct {
@@ -54,6 +59,7 @@ type Resposta struct {
 	Classes     []jogo.Classe           `json:"classes,omitempty"`
 	Personagens []personagem.Personagem `json:"personagens,omitempty"`
 	Personagem  *personagem.Personagem  `json:"personagem,omitempty"`
+	Mapa        *mundo.Mapa             `json:"mapa,omitempty"`
 }
 
 const (

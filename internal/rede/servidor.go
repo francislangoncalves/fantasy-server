@@ -15,6 +15,7 @@ import (
 	"fantasy/servidor/internal/auth"
 	"fantasy/servidor/internal/jogo"
 	"fantasy/servidor/internal/limite"
+	"fantasy/servidor/internal/mundo"
 	"fantasy/servidor/internal/personagem"
 )
 
@@ -28,6 +29,7 @@ const (
 type Servidor struct {
 	auth      *auth.Servico
 	pers      *personagem.Servico
+	mundo     *mundo.Mundo
 	audit     *auditoria.Registro
 	tlsConfig *tls.Config
 	maxPorIP  int
@@ -41,7 +43,7 @@ type Servidor struct {
 	total int
 }
 
-func NovoServidor(a *auth.Servico, ps *personagem.Servico, au *auditoria.Registro, cert, chave string, maxPorIP int) (*Servidor, error) {
+func NovoServidor(a *auth.Servico, ps *personagem.Servico, mu *mundo.Mundo, au *auditoria.Registro, cert, chave string, maxPorIP int) (*Servidor, error) {
 	par, err := tls.LoadX509KeyPair(cert, chave)
 	if err != nil {
 		return nil, err
@@ -49,15 +51,16 @@ func NovoServidor(a *auth.Servico, ps *personagem.Servico, au *auditoria.Registr
 	return &Servidor{
 		auth:  a,
 		pers:  ps,
+		mundo: mu,
 		audit: au,
 		tlsConfig: &tls.Config{
 			Certificates: []tls.Certificate{par},
 			MinVersion:   tls.VersionTLS13, // só a versão mais segura
 		},
 		maxPorIP:      maxPorIP,
-		limiteConexao: limite.Novo(10, 20), // rajada de 10, depois 20/min
-		limiteLogin:   limite.Novo(10, 30), // rajada de 10, depois 30/min
-		limiteMsg:     limite.Novo(30, 600),
+		limiteConexao: limite.Novo(10, 20),   // rajada de 10, depois 20/min
+		limiteLogin:   limite.Novo(10, 30),   // rajada de 10, depois 30/min
+		limiteMsg:     limite.Novo(60, 1500), // ~25 mensagens/s (movimento incluso)
 		porIP:         make(map[string]int),
 	}, nil
 }
@@ -129,7 +132,37 @@ func (s *Servidor) atender(ctx context.Context, conn *tls.Conn, ip string) {
 
 	leitor := bufio.NewScanner(conn)
 	leitor.Buffer(make([]byte, 0, 1024), TamanhoMaxMensagem)
-	escritor := json.NewEncoder(conn)
+
+	// Fila de saída: tudo que vai para o jogador passa por aqui, e uma rotina
+	// separada escreve na rede. Se o jogador não der conta de receber (fila
+	// cheia), as atualizações de posição dele são descartadas.
+	saida := make(chan []byte, 64)
+	fim := make(chan struct{})
+	defer close(fim)
+	enviar := func(b []byte) bool {
+		select {
+		case saida <- b:
+			return true
+		case <-fim:
+			return false
+		default:
+			return false
+		}
+	}
+	go func() {
+		for {
+			select {
+			case <-fim:
+				return
+			case b := <-saida:
+				conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				if _, err := conn.Write(b); err != nil {
+					conn.Close()
+					return
+				}
+			}
+		}
+	}()
 
 	var ultimoSeq uint64
 	var contaID int64
@@ -137,9 +170,24 @@ func (s *Servidor) atender(ctx context.Context, conn *tls.Conn, ip string) {
 	errosProtocolo := 0
 
 	responder := func(r Resposta) bool {
-		conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		return escritor.Encode(r) == nil
+		b, _ := json.Marshal(r)
+		return enviar(append(b, '\n'))
 	}
+
+	// Ao desconectar: sai do mundo e salva onde o personagem estava.
+	defer func() {
+		if personagemAtivo == 0 {
+			return
+		}
+		if x, z, ok := s.mundo.Sair(personagemAtivo); ok {
+			c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := s.pers.SalvarPosicao(c, personagemAtivo, x, z); err != nil {
+				slog.Error("falha ao salvar posição", "personagem", personagemAtivo, "erro", err)
+			}
+			cancel()
+			s.audit.Anotar("personagem_saiu", contaID, ip, map[string]any{"personagem": personagemAtivo})
+		}
+	}()
 
 	for {
 		conn.SetReadDeadline(time.Now().Add(tempoOcioso))
@@ -242,7 +290,11 @@ func (s *Servidor) atender(ctx context.Context, conn *tls.Conn, ip string) {
 				var escolhido personagem.Personagem
 				escolhido, err = s.pers.Escolher(opCtx, contaID, p.PersonagemID)
 				if err == nil {
+					err = s.mundo.Entrar(escolhido.ID, escolhido.Nome, escolhido.Classe, escolhido.X, escolhido.Z, enviar)
+				}
+				if err == nil {
 					r.Personagem = &escolhido
+					r.Mapa = s.mundo.Mapa
 					personagemAtivo = escolhido.ID
 					s.audit.Anotar("personagem_entrou", contaID, ip, map[string]any{"personagem": escolhido.ID})
 				} else if errors.Is(err, personagem.ErrNaoEncontrado) {
@@ -253,6 +305,18 @@ func (s *Servidor) atender(ctx context.Context, conn *tls.Conn, ip string) {
 			cancel()
 			r.OK = err == nil
 			r.Erro = mensagemErro(err)
+
+		case "mover":
+			if personagemAtivo == 0 {
+				r.Erro = "escolha um personagem primeiro"
+				break
+			}
+			if !s.mundo.DefinirIntencao(personagemAtivo, p.DX, p.DZ) {
+				s.audit.Anotar("movimento_invalido", contaID, ip, map[string]any{"dx": p.DX, "dz": p.DZ})
+				r.Erro = "movimento inválido"
+				break
+			}
+			continue // movimento não tem resposta: o resultado chega no "estado"
 
 		default:
 			r.Erro = "tipo de mensagem desconhecido"
@@ -271,7 +335,8 @@ func mensagemErro(err error) string {
 		return ""
 	case errors.Is(err, auth.ErrCredenciais), errors.Is(err, auth.ErrContaBloqueada),
 		errors.Is(err, auth.ErrUsuarioInvalido), errors.Is(err, auth.ErrSenhaInvalida),
-		errors.Is(err, auth.ErrUsuarioEmUso), personagem.ErroConhecido(err):
+		errors.Is(err, auth.ErrUsuarioEmUso), personagem.ErroConhecido(err),
+		errors.Is(err, mundo.ErrJaNoMundo):
 		return err.Error()
 	default:
 		slog.Error("erro interno", "erro", err)

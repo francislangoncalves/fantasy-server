@@ -6,6 +6,7 @@ Servidor do jogo, escrito em Go. Nesta primeira etapa ele já faz:
 - limite de tentativas por IP (rate limit) e bloqueio da conta por 15 min após 5 senhas erradas;
 - proteção contra replay (cada mensagem tem um número "seq" que precisa sempre aumentar);
 - criação de personagem: Guerreiro, Mago e Sacerdote, com atributos definidos só pelo servidor;
+- mundo com vários jogadores: o cliente manda só a direção desejada, e o servidor move todos 20x por segundo, validando velocidade, bordas e colisão com casas;
 - registro de auditoria no banco (tabela `auditoria`).
 
 ## O que é cada pasta
@@ -21,6 +22,8 @@ Servidor do jogo, escrito em Go. Nesta primeira etapa ele já faz:
 | `internal/rede/` | Recebe as conexões TLS e entende as mensagens dos jogadores. |
 | `internal/jogo/` | Regras do jogo, como as classes e os atributos iniciais. |
 | `internal/personagem/` | Criar, listar e escolher personagens (até 3 por conta). |
+| `internal/mundo/` | O mapa (Vila de Aurora) e o movimento validado de todos os jogadores. |
+| `cliente/` | O jogo em Godot 4 (login, personagens e mapa 3D). |
 | `internal/limite/` | O rate limit ("balde de fichas" por IP). |
 | `internal/auditoria/` | Anota eventos importantes (logins, abusos). |
 | `scripts/` | Atalhos: gerar certificado, configurar banco, ligar o servidor. |
@@ -55,3 +58,19 @@ go run ./cmd/cliente-teste jogar heroi senhaforte123 <id>
 
 ## Nunca compartilhe
 `.env` (senha do banco) e a pasta `certs/` (chave do certificado). O `.gitignore` já impede que eles vão para o GitHub.
+
+## Cliente (o jogo)
+
+O executável `FantasyCliente.exe` precisa do arquivo `servidor.crt` na mesma pasta
+(é ele que garante que o jogo está falando com o SEU servidor). Para copiá-lo, rode no Ubuntu:
+
+```bash
+WINHOME=$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")
+cp ~/fantasy-server/certs/servidor.crt "$WINHOME/Downloads/FantasyCliente/"
+```
+
+Controles: WASD ou setas para andar, botão direito + arrastar (ou Q/E) para girar a câmera,
+roda do mouse para zoom, Esc para sair.
+
+Para gerar o .exe de novo (feito pelo Claude): Godot 4.7.2 com os modelos de exportação,
+`godot --headless --path cliente --export-release "Windows" ../build/FantasyCliente.exe`.

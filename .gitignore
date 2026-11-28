@@ -1,3 +1,4 @@
 # Nunca enviar segredos para o GitHub
 .env
 certs/
+build/

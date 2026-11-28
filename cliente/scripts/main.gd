@@ -36,6 +36,9 @@ func _ready() -> void:
 	for a in args:
 		if a.begins_with("--cert="):
 			Rede.caminho_cert = a.substr(7)
+	if args.size() >= 2 and args[0] == "--demo-foto":
+		_demo_foto(args[1])
+		return
 	if args.size() >= 3 and args[0] == "--teste-auto":
 		auto = true
 		usuario = args[1]
@@ -79,12 +82,34 @@ func _ao_desconectar(motivo: String) -> void:
 
 func _ao_receber(d: Dictionary) -> void:
 	var tipo: String = d.get("tipo", "")
-	if tipo == "estado":
-		if mundo:
-			mundo.aplicar_estado(d.get("jogadores", []))
-		return
+	match tipo:
+		"estado":
+			if mundo:
+				mundo.aplicar_estado(d)
+			return
+		"ficha":
+			if mundo:
+				mundo.hud.atualizar_ficha(d)
+			return
+		"msg":
+			if mundo:
+				mundo.hud.mensagem(d.get("texto", ""), d.get("cor", "sistema"))
+			if auto:
+				print("TESTE: msg: ", d.get("texto", ""))
+			return
+		"grupo":
+			if mundo:
+				mundo.hud.atualizar_grupo(d)
+			return
+		"convite_grupo":
+			if mundo:
+				mundo.hud.convite_grupo(d.get("de", "?"))
+			return
 	if not d.get("ok", false):
 		var erro: String = d.get("erro", "erro desconhecido")
+		if mundo and not auto:
+			mundo.hud.mensagem(erro, "erro")
+			return
 		if auto:
 			print("TESTE: resposta de erro em ", tipo, ": ", erro)
 			if tipo == "entrar" and erro.begins_with("usuário ou senha"):
@@ -115,6 +140,11 @@ func _ao_receber(d: Dictionary) -> void:
 			Rede.enviar({"tipo": "listar_personagens"})
 		"escolher_personagem":
 			_entrar_no_mundo(d["personagem"], d["mapa"])
+		"falar_npc":
+			if mundo:
+				mundo.hud.abrir_npc(d.get("dados", {}))
+			if auto:
+				print("TESTE: npc respondeu: ", d.get("dados", {}).get("npc", {}).get("nome", "?"))
 
 
 # ---------- telas ----------
@@ -311,14 +341,45 @@ func _ao_sair() -> void:
 
 func _roteiro_teste() -> void:
 	var inicio: Vector3 = mundo.pos_servidor
-	print("TESTE: no mundo em ", inicio, " com ", mundo.obstaculos.size(), " obstáculos")
+	print("TESTE: no mundo em ", inicio, " com ", mundo.obstaculos.size(), " obstáculos, ", mundo.npcs.size(), " NPCs")
 	mundo.dir_auto = Vector2(1, 0)
 	await get_tree().create_timer(2.0).timeout
 	mundo.dir_auto = Vector2.ZERO
 	await get_tree().create_timer(0.5).timeout
 	var fim: Vector3 = mundo.pos_servidor
-	print("TESTE: andou de ", inicio, " para ", fim, " (", snappedf(inicio.distance_to(fim), 0.01), " m); jogadores vistos: ", mundo.total_online)
-	await get_tree().create_timer(float(OS.get_environment("TESTE_ESPERA") if OS.has_environment("TESTE_ESPERA") else "0")).timeout
-	print("TESTE: jogadores vistos no fim: ", mundo.total_online)
+	print("TESTE: andou de ", inicio, " para ", fim, " (", snappedf(inicio.distance_to(fim), 0.01), " m); mobs vistos: ", mundo.mobs.size(), "; skills na barra: ", mundo.hud.barra_skills.size())
+	if not mundo.npcs.is_empty():
+		mundo._falar_npc_perto()
+	mundo._proximo_mob()
+	if mundo.alvo != 0:
+		print("TESTE: alvo ", mundo.alvo, " ", mundo._info_alvo())
+		Rede.enviar({"tipo": "atacar", "alvo": mundo.alvo})
+		if mundo.hud.barra_skills.size() > 0:
+			mundo.hud.usar_skill(0)
+	var espera := float(OS.get_environment("TESTE_ESPERA")) if OS.has_environment("TESTE_ESPERA") else 2.0
+	await get_tree().create_timer(espera).timeout
+	print("TESTE: fim; jogadores ", mundo.total_online, ", mobs ", mundo.mobs.size(), ", hp ", mundo.hud.eu.get("hp", "?"), ", xp ", mundo.hud.eu.get("xp", "?"))
 	Rede.fechar()
 	get_tree().quit(0)
+
+
+func _demo_foto(caminho: String) -> void:
+	var Demo := load("res://scripts/demo.gd")
+	_entrar_no_mundo({"id": 1, "nome": "Aldric", "classe": "guerreiro", "nivel": 3, "x": -2, "z": -14}, Demo.mapa())
+	mundo.yaw = 0.0
+	mundo.pitch = 0.55
+	mundo.distancia = 16.0
+	mundo.hud.atualizar_ficha(Demo.ficha())
+	mundo.aplicar_estado(Demo.estado(0))
+	mundo._selecionar(-3)
+	mundo.hud.mensagem("+16 XP", "xp")
+	mundo.hud.mensagem("Você recebeu: Tufo de Musgo", "item")
+	for nome in OS.get_cmdline_user_args().slice(2):
+		mundo.hud.alternar(nome)
+	await get_tree().create_timer(1.5).timeout
+	mundo._evento({"t": "dano", "de": 1, "para": -3, "v": 31, "crit": true, "skill": "golpe_firme"})
+	mundo._evento({"t": "aviso", "forma": "circulo", "x": 8, "z": -31, "raio": 4, "dur": 3})
+	await get_tree().create_timer(0.25).timeout
+	await RenderingServer.frame_post_draw
+	get_viewport().get_texture().get_image().save_png(caminho)
+	get_tree().quit()

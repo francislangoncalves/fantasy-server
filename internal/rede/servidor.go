@@ -1,0 +1,288 @@
+package rede
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"sync"
+	"time"
+
+	"fantasy/servidor/internal/auditoria"
+	"fantasy/servidor/internal/auth"
+	"fantasy/servidor/internal/jogo"
+	"fantasy/servidor/internal/limite"
+	"fantasy/servidor/internal/personagem"
+)
+
+const (
+	tempoHandshake    = 10 * time.Second // tempo para montar o TLS
+	tempoOcioso       = 2 * time.Minute  // sem mensagens por 2 min = desconecta
+	maxConexoesTotal  = 2000
+	maxErrosProtocolo = 3 // mensagens malformadas antes de expulsar
+)
+
+type Servidor struct {
+	auth      *auth.Servico
+	pers      *personagem.Servico
+	audit     *auditoria.Registro
+	tlsConfig *tls.Config
+	maxPorIP  int
+
+	limiteConexao *limite.Limitador // novas conexões por IP
+	limiteLogin   *limite.Limitador // tentativas de login/registro por IP
+	limiteMsg     *limite.Limitador // mensagens em geral por IP
+
+	mu    sync.Mutex
+	porIP map[string]int
+	total int
+}
+
+func NovoServidor(a *auth.Servico, ps *personagem.Servico, au *auditoria.Registro, cert, chave string, maxPorIP int) (*Servidor, error) {
+	par, err := tls.LoadX509KeyPair(cert, chave)
+	if err != nil {
+		return nil, err
+	}
+	return &Servidor{
+		auth:  a,
+		pers:  ps,
+		audit: au,
+		tlsConfig: &tls.Config{
+			Certificates: []tls.Certificate{par},
+			MinVersion:   tls.VersionTLS13, // só a versão mais segura
+		},
+		maxPorIP:      maxPorIP,
+		limiteConexao: limite.Novo(10, 20), // rajada de 10, depois 20/min
+		limiteLogin:   limite.Novo(10, 30), // rajada de 10, depois 30/min
+		limiteMsg:     limite.Novo(30, 600),
+		porIP:         make(map[string]int),
+	}, nil
+}
+
+// Escutar aceita conexões até o contexto ser cancelado (Ctrl+C).
+func (s *Servidor) Escutar(ctx context.Context, endereco string) error {
+	ln, err := tls.Listen("tcp", endereco, s.tlsConfig)
+	if err != nil {
+		return err
+	}
+	slog.Info("servidor escutando", "endereco", endereco)
+	go func() { <-ctx.Done(); ln.Close() }()
+
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			slog.Warn("erro ao aceitar conexão", "erro", err)
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		ip := ipDe(conn)
+		if !s.limiteConexao.Permitir(ip) || !s.reservar(ip) {
+			s.audit.Anotar("conexao_recusada", 0, ip, map[string]any{"motivo": "limite"})
+			conn.Close()
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer s.liberar(ip)
+			s.atender(ctx, conn.(*tls.Conn), ip)
+		}()
+	}
+}
+
+func (s *Servidor) reservar(ip string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.total >= maxConexoesTotal || s.porIP[ip] >= s.maxPorIP {
+		return false
+	}
+	s.total++
+	s.porIP[ip]++
+	return true
+}
+
+func (s *Servidor) liberar(ip string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.total--
+	if s.porIP[ip]--; s.porIP[ip] <= 0 {
+		delete(s.porIP, ip)
+	}
+}
+
+// atender conversa com UM jogador do começo ao fim da conexão.
+func (s *Servidor) atender(ctx context.Context, conn *tls.Conn, ip string) {
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(tempoHandshake))
+	if err := conn.HandshakeContext(ctx); err != nil {
+		slog.Debug("handshake TLS falhou", "ip", ip, "erro", err)
+		return
+	}
+
+	leitor := bufio.NewScanner(conn)
+	leitor.Buffer(make([]byte, 0, 1024), TamanhoMaxMensagem)
+	escritor := json.NewEncoder(conn)
+
+	var ultimoSeq uint64
+	var contaID int64
+	var personagemAtivo int64 // 0 = ainda na tela de seleção
+	errosProtocolo := 0
+
+	responder := func(r Resposta) bool {
+		conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		return escritor.Encode(r) == nil
+	}
+
+	for {
+		conn.SetReadDeadline(time.Now().Add(tempoOcioso))
+		if !leitor.Scan() {
+			if errors.Is(leitor.Err(), bufio.ErrTooLong) {
+				s.audit.Anotar("mensagem_grande_demais", contaID, ip, nil)
+			}
+			return
+		}
+		if !s.limiteMsg.Permitir(ip) {
+			s.audit.Anotar("excesso_mensagens", contaID, ip, nil)
+			responder(Resposta{Tipo: "erro", Erro: "muitas mensagens; desacelere"})
+			return
+		}
+
+		var p Pedido
+		if err := json.Unmarshal(leitor.Bytes(), &p); err != nil {
+			errosProtocolo++
+			if errosProtocolo >= maxErrosProtocolo {
+				s.audit.Anotar("protocolo_invalido", contaID, ip, nil)
+				return
+			}
+			responder(Resposta{Tipo: "erro", Erro: "mensagem inválida"})
+			continue
+		}
+		// Proteção contra replay: seq tem que crescer sempre.
+		if p.Seq <= ultimoSeq {
+			s.audit.Anotar("replay_suspeito", contaID, ip, map[string]any{"seq": p.Seq, "ultimo": ultimoSeq})
+			responder(Resposta{Seq: p.Seq, Tipo: "erro", Erro: "sequência inválida"})
+			return
+		}
+		ultimoSeq = p.Seq
+
+		r := Resposta{Seq: p.Seq, Tipo: p.Tipo}
+		switch p.Tipo {
+		case "ping":
+			r.OK = true
+
+		case "registrar", "entrar":
+			if contaID != 0 {
+				r.Erro = "você já entrou nesta conexão"
+				break
+			}
+			if !s.limiteLogin.Permitir(ip) {
+				s.audit.Anotar("excesso_tentativas_login", 0, ip, map[string]any{"usuario": p.Usuario})
+				r.Erro = "muitas tentativas; aguarde um minuto"
+				break
+			}
+			opCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			if p.Tipo == "registrar" {
+				id, err := s.auth.Registrar(opCtx, p.Usuario, p.Senha)
+				r.OK, r.Erro = err == nil, mensagemErro(err)
+				if err == nil {
+					r.ContaID = id
+					s.audit.Anotar("conta_criada", id, ip, map[string]any{"usuario": p.Usuario})
+				}
+			} else {
+				id, token, err := s.auth.Entrar(opCtx, p.Usuario, p.Senha)
+				r.OK, r.Erro = err == nil, mensagemErro(err)
+				if err == nil {
+					contaID, r.ContaID, r.Token = id, id, token
+					s.audit.Anotar("login_ok", id, ip, nil)
+				} else {
+					s.audit.Anotar("login_falhou", id, ip, map[string]any{"usuario": p.Usuario, "motivo": err.Error()})
+				}
+			}
+			cancel()
+
+		case "classes":
+			r.OK = true
+			for _, id := range []string{"guerreiro", "mago", "sacerdote"} {
+				if c, ok := jogo.Classes[id]; ok {
+					r.Classes = append(r.Classes, c)
+				}
+			}
+
+		case "listar_personagens", "criar_personagem", "escolher_personagem":
+			if contaID == 0 {
+				r.Erro = "faça login primeiro"
+				break
+			}
+			if personagemAtivo != 0 {
+				r.Erro = "você já está no jogo com um personagem"
+				break
+			}
+			opCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			var err error
+			switch p.Tipo {
+			case "listar_personagens":
+				r.Personagens, err = s.pers.Listar(opCtx, contaID)
+			case "criar_personagem":
+				var novo personagem.Personagem
+				novo, err = s.pers.Criar(opCtx, contaID, p.Nome, p.Classe)
+				if err == nil {
+					r.Personagem = &novo
+					s.audit.Anotar("personagem_criado", contaID, ip,
+						map[string]any{"personagem": novo.ID, "nome": novo.Nome, "classe": novo.Classe})
+				}
+			case "escolher_personagem":
+				var escolhido personagem.Personagem
+				escolhido, err = s.pers.Escolher(opCtx, contaID, p.PersonagemID)
+				if err == nil {
+					r.Personagem = &escolhido
+					personagemAtivo = escolhido.ID
+					s.audit.Anotar("personagem_entrou", contaID, ip, map[string]any{"personagem": escolhido.ID})
+				} else if errors.Is(err, personagem.ErrNaoEncontrado) {
+					// Tentar usar personagem de outra conta é suspeito.
+					s.audit.Anotar("personagem_alheio", contaID, ip, map[string]any{"personagem": p.PersonagemID})
+				}
+			}
+			cancel()
+			r.OK = err == nil
+			r.Erro = mensagemErro(err)
+
+		default:
+			r.Erro = "tipo de mensagem desconhecido"
+		}
+		if !responder(r) {
+			return
+		}
+	}
+}
+
+// Erros conhecidos vão para o jogador; erros internos (banco fora do ar etc.)
+// viram uma mensagem genérica, para não vazar detalhes do servidor.
+func mensagemErro(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, auth.ErrCredenciais), errors.Is(err, auth.ErrContaBloqueada),
+		errors.Is(err, auth.ErrUsuarioInvalido), errors.Is(err, auth.ErrSenhaInvalida),
+		errors.Is(err, auth.ErrUsuarioEmUso), personagem.ErroConhecido(err):
+		return err.Error()
+	default:
+		slog.Error("erro interno", "erro", err)
+		return "erro interno; tente novamente"
+	}
+}
+
+func ipDe(c net.Conn) string {
+	host, _, err := net.SplitHostPort(c.RemoteAddr().String())
+	if err != nil {
+		return c.RemoteAddr().String()
+	}
+	return host
+}

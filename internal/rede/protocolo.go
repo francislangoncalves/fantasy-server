@@ -1,0 +1,61 @@
+// Pacote rede cuida das conexões dos jogadores.
+//
+// Protocolo (por enquanto): cada mensagem é uma linha de texto em JSON,
+// dentro de uma conexão TCP protegida por TLS 1.3 (o mesmo cadeado dos sites).
+//
+// Exemplo enviado pelo cliente:
+//
+//	{"seq":1,"tipo":"registrar","usuario":"heroi","senha":"minhasenha123"}
+//
+// Resposta do servidor:
+//
+//	{"seq":1,"tipo":"registrar","ok":true}
+//
+// Mensagens disponíveis:
+//
+//	ping                                  -> testa a conexão
+//	classes                               -> lista as classes liberadas
+//	registrar  (usuario, senha)           -> cria conta
+//	entrar     (usuario, senha)           -> login
+//	listar_personagens                    -> (após login) seus personagens
+//	criar_personagem (nome, classe)       -> (após login) cria personagem
+//	escolher_personagem (personagem_id)   -> (após login) entra no jogo com ele
+//
+// "seq" é um número que precisa SEMPRE aumentar a cada mensagem. Se alguém
+// tentar reenviar (replay) uma mensagem antiga, o servidor percebe e recusa.
+package rede
+
+import (
+	"fantasy/servidor/internal/jogo"
+	"fantasy/servidor/internal/personagem"
+)
+
+type Pedido struct {
+	Seq     uint64 `json:"seq"`
+	Tipo    string `json:"tipo"`
+	Usuario string `json:"usuario,omitempty"`
+	Senha   string `json:"senha,omitempty"`
+	Token   string `json:"token,omitempty"`
+
+	// Personagens
+	Nome         string `json:"nome,omitempty"`
+	Classe       string `json:"classe,omitempty"`
+	PersonagemID int64  `json:"personagem_id,omitempty"`
+}
+
+type Resposta struct {
+	Seq     uint64 `json:"seq"`
+	Tipo    string `json:"tipo"`
+	OK      bool   `json:"ok"`
+	Erro    string `json:"erro,omitempty"`
+	Token   string `json:"token,omitempty"`
+	ContaID int64  `json:"conta_id,omitempty"`
+
+	Classes     []jogo.Classe           `json:"classes,omitempty"`
+	Personagens []personagem.Personagem `json:"personagens,omitempty"`
+	Personagem  *personagem.Personagem  `json:"personagem,omitempty"`
+}
+
+const (
+	TamanhoMaxMensagem = 4 * 1024 // mensagens maiores derrubam a conexão
+)

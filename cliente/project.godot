@@ -10,6 +10,8 @@ config/features=PackedStringArray("4.7", "GL Compatibility")
 [autoload]
 
 Rede="*res://scripts/rede.gd"
+Opcoes="*res://scripts/opcoes.gd"
+Efeitos="*res://scripts/efeitos.gd"
 
 [display]
 

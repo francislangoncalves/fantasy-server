@@ -76,6 +76,7 @@ func iniciar(m: Dictionary, id: int, pos: Vector3, dados: Dictionary) -> void:
 	add_child(hud)
 	hud.configurar(dados)
 	hud.sair_do_jogo.connect(func(): sair.emit())
+	hud.parar_para_conjurar.connect(_parar)
 	hud.mensagem("Bem-vindo a %s! Fale com a Anciã Mirela (tecla T perto dela)." % m.get("nome", "Aurora"), "missao")
 	Opcoes.mudou.connect(_aplicar_opcoes)
 	_aplicar_opcoes()
@@ -311,6 +312,13 @@ func _aplicar_opcoes() -> void:
 
 
 # ------------------------------------------------------------------ movimento
+
+func _parar() -> void:
+	if ultima_dir != Vector2.ZERO:
+		Rede.enviar({"tipo": "mover", "dx": 0.0, "dz": 0.0})
+		ultima_dir = Vector2.ZERO
+		tempo_envio = 0.0
+
 
 func _livre(x: float, z: float) -> bool:
 	var lim := limite - RAIO

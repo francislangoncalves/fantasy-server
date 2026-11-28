@@ -5,6 +5,7 @@
 extends CanvasLayer
 
 signal sair_do_jogo
+signal parar_para_conjurar
 
 const NOMES_CLASSE := {"guerreiro": "Guerreiro", "mago": "Mago", "sacerdote": "Sacerdote"}
 const CORES_RARIDADE := [Color(0.92, 0.92, 0.92), Color(0.4, 0.9, 0.4), Color(0.4, 0.65, 1.0), Color(0.75, 0.45, 1.0)]
@@ -507,8 +508,9 @@ func atualizar_eu(e: Dictionary, qtd_online: int, zona: String) -> void:
 		var txt := ""
 		if i < barra_skills.size():
 			var r := float(rec.get(barra_skills[i]["id"], 0))
-			r = maxf(r, gcd)
-			if r > 0.05:
+			if barra_skills[i].get("liberada", true):
+				r = maxf(r, gcd)
+			if r > 0.15:
 				txt = ("%.1f" % r) if r < 3 else str(int(ceil(r)))
 		_rec_txt[i].text = txt
 		_botoes_skill[i].modulate = Color(0.55, 0.55, 0.6) if txt != "" else Color.WHITE
@@ -858,6 +860,9 @@ func usar_skill(i: int) -> void:
 	if not s.get("liberada", true):
 		mensagem("%s libera no nível %d." % [s.get("nome", ""), int(s.get("nivel", 1))], "erro")
 		return
+	if float(s.get("conj", 0)) > 0:
+		# Skills com conjuração exigem ficar parado: para antes de pedir.
+		parar_para_conjurar.emit()
 	Rede.enviar({"tipo": "usar_skill", "skill": s.get("id", ""), "alvo": alvo_id})
 
 

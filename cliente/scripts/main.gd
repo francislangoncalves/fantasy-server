@@ -114,7 +114,7 @@ func _ao_receber(d: Dictionary) -> void:
 			print("TESTE: resposta de erro em ", tipo, ": ", erro)
 			if tipo == "entrar" and erro.begins_with("usuário ou senha"):
 				Rede.enviar({"tipo": "registrar", "usuario": usuario, "senha": senha})
-			else:
+			elif tipo in ["registrar", "entrar", "escolher_personagem", "criar_personagem", "listar_personagens"]:
 				get_tree().quit(1)
 			return
 		_avisar(erro)
@@ -348,17 +348,40 @@ func _roteiro_teste() -> void:
 	await get_tree().create_timer(0.5).timeout
 	var fim: Vector3 = mundo.pos_servidor
 	print("TESTE: andou de ", inicio, " para ", fim, " (", snappedf(inicio.distance_to(fim), 0.01), " m); mobs vistos: ", mundo.mobs.size(), "; skills na barra: ", mundo.hud.barra_skills.size())
-	if not mundo.npcs.is_empty():
-		mundo._falar_npc_perto()
 	mundo._proximo_mob()
+	if OS.has_environment("TESTE_MOB"):
+		var melhor := 9999.0
+		for id in mundo.mobs:
+			if mundo.info_mob[id].get("t", "") == OS.get_environment("TESTE_MOB") and not mundo.mobs[id].morto:
+				var dd: float = mundo.mobs[id].position.distance_to(mundo.meu_no.position)
+				if dd < melhor:
+					melhor = dd
+					mundo._selecionar(id)
 	if mundo.alvo != 0:
 		print("TESTE: alvo ", mundo.alvo, " ", mundo._info_alvo())
+		# Anda até o alvo
+		for i in 400:
+			var a: Node3D = mundo._ent(mundo.alvo)
+			if a == null:
+				break
+			var d: Vector3 = a.position - mundo.meu_no.position
+			if d.length() < 12.0:
+				break
+			mundo.dir_auto = Vector2(d.x, d.z).normalized()
+			await get_tree().create_timer(0.1).timeout
+		mundo.dir_auto = Vector2.ZERO
 		Rede.enviar({"tipo": "atacar", "alvo": mundo.alvo})
-		if mundo.hud.barra_skills.size() > 0:
+		var espera := float(OS.get_environment("TESTE_ESPERA")) if OS.has_environment("TESTE_ESPERA") else 2.0
+		var t := 0.0
+		while t < espera:
 			mundo.hud.usar_skill(0)
-	var espera := float(OS.get_environment("TESTE_ESPERA")) if OS.has_environment("TESTE_ESPERA") else 2.0
-	await get_tree().create_timer(espera).timeout
-	print("TESTE: fim; jogadores ", mundo.total_online, ", mobs ", mundo.mobs.size(), ", hp ", mundo.hud.eu.get("hp", "?"), ", xp ", mundo.hud.eu.get("xp", "?"))
+			await get_tree().create_timer(1.0).timeout
+			t += 1.0
+		print("TESTE: alvo depois ", mundo._info_alvo())
+	if OS.has_environment("TESTE_FOTO"):
+		await RenderingServer.frame_post_draw
+		get_viewport().get_texture().get_image().save_png(OS.get_environment("TESTE_FOTO"))
+	print("TESTE: fim; jogadores ", mundo.total_online, ", mobs ", mundo.mobs.size(), ", hp ", mundo.hud.eu.get("hp", "?"), ", mp ", mundo.hud.eu.get("mp", "?"), ", xp ", mundo.hud.eu.get("xp", "?"))
 	Rede.fechar()
 	get_tree().quit(0)
 

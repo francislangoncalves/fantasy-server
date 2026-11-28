@@ -84,8 +84,10 @@ WINHOME=$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")
 cp ~/fantasy-server/certs/servidor.crt "$WINHOME/Downloads/FantasyCliente/"
 ```
 
-Controles: WASD ou setas para andar, botão direito + arrastar (ou Q/E) para girar a câmera,
-roda do mouse para zoom, Esc para sair.
+Controles: WASD ou setas para andar; botão direito + arrastar (ou Q/E) gira a câmera; roda do mouse = zoom;
+clique para selecionar (clicar de novo no monstro = atacar); Tab = próximo monstro; F = atacar; 1–6 = skills;
+Z/X = poções; T = falar com NPC; I = inventário; K = skills; L = missões; G = grupo; O = opções; Esc = fechar/limpar alvo.
+Modelos de personagens: pacote KayKit Adventurers (CC0) — ver cliente/modelos/LICENCAS.md.
 
 Para gerar o .exe de novo (feito pelo Claude): Godot 4.7.2 com os modelos de exportação,
 `godot --headless --path cliente --export-release "Windows" ../build/FantasyCliente.exe`.

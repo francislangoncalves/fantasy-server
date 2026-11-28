@@ -20,6 +20,7 @@
 //	listar_personagens                    -> (após login) seus personagens
 //	criar_personagem (nome, classe)       -> (após login) cria personagem
 //	escolher_personagem (personagem_id)   -> (após login) entra no jogo com ele
+//	mover, atacar, usar_skill, ...        -> no jogo (lista completa em PROTOCOLO.md)
 //
 // "seq" é um número que precisa SEMPRE aumentar a cada mensagem. Se alguém
 // tentar reenviar (replay) uma mensagem antiga, o servidor percebe e recusa.
@@ -46,6 +47,16 @@ type Pedido struct {
 	// Movimento: direção desejada (cada eixo de -1 a 1)
 	DX float64 `json:"dx,omitempty"`
 	DZ float64 `json:"dz,omitempty"`
+
+	// Combate, itens, NPCs e grupo (veja PROTOCOLO.md)
+	Alvo   int64  `json:"alvo,omitempty"`
+	Skill  string `json:"skill,omitempty"`
+	Slot   int    `json:"slot,omitempty"`
+	Equip  string `json:"equip,omitempty"`
+	NPC    string `json:"npc,omitempty"`
+	Missao int    `json:"missao,omitempty"`
+	Item   string `json:"item,omitempty"`
+	Qtd    int    `json:"qtd,omitempty"`
 }
 
 type Resposta struct {
@@ -60,6 +71,7 @@ type Resposta struct {
 	Personagens []personagem.Personagem `json:"personagens,omitempty"`
 	Personagem  *personagem.Personagem  `json:"personagem,omitempty"`
 	Mapa        *mundo.Mapa             `json:"mapa,omitempty"`
+	Dados       any                     `json:"dados,omitempty"`
 }
 
 const (

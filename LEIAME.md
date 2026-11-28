@@ -7,7 +7,14 @@ Servidor do jogo, escrito em Go. Nesta primeira etapa ele já faz:
 - proteção contra replay (cada mensagem tem um número "seq" que precisa sempre aumentar);
 - criação de personagem: Guerreiro, Mago e Sacerdote, com atributos definidos só pelo servidor;
 - mundo com vários jogadores: o cliente manda só a direção desejada, e o servidor move todos 20x por segundo, validando velocidade, bordas e colisão com casas;
-- registro de auditoria no banco (tabela `auditoria`).
+- registro de auditoria no banco (tabela `auditoria`);
+- combate autoritativo (v4): ataque básico, 19 skills de Guerreiro, Mago e Sacerdote com mana, recarga,
+  conjuração, alcance e linha de visão conferidos no servidor;
+- 13 tipos de mob com IA (passivos, agressivos, bandos de lobos, elites e a chefe Rainha Espinhosa com
+  golpes avisados no chão), XP, subida de nível até o 20, morte e renascimento no Altar;
+- drops, moedas, inventário de 30 espaços, 6 peças de equipamento com raridade e bônus, poções, loja e reparo;
+- 4 NPCs, 11 missões em corrente + a diária "Patrulha de Aurora", e grupo de até 5 jogadores;
+- tudo salvo no banco ao sair e a cada minuto. Mensagens novas: veja `PROTOCOLO.md`.
 
 ## O que é cada pasta
 
@@ -20,9 +27,9 @@ Servidor do jogo, escrito em Go. Nesta primeira etapa ele já faz:
 | `internal/banco/` | Conecta no PostgreSQL e cria as tabelas sozinho. |
 | `internal/banco/migracoes/` | Os comandos SQL que criam as tabelas. |
 | `internal/rede/` | Recebe as conexões TLS e entende as mensagens dos jogadores. |
-| `internal/jogo/` | Regras do jogo, como as classes e os atributos iniciais. |
+| `internal/jogo/` | Regras e números do jogo: classes, fórmulas (`balanceamento.go`), skills, mobs, itens e missões. |
 | `internal/personagem/` | Criar, listar e escolher personagens (até 3 por conta). |
-| `internal/mundo/` | O mapa (Vila de Aurora) e o movimento validado de todos os jogadores. |
+| `internal/mundo/` | O mapa, o movimento, o combate, a IA dos mobs, itens, missões e grupo. |
 | `cliente/` | O jogo em Godot 4 (login, personagens e mapa 3D). |
 | `internal/limite/` | O rate limit ("balde de fichas" por IP). |
 | `internal/auditoria/` | Anota eventos importantes (logins, abusos). |
@@ -54,6 +61,14 @@ go run ./cmd/cliente-teste classes
 go run ./cmd/cliente-teste criar-personagem heroi senhaforte123 Aldric guerreiro
 go run ./cmd/cliente-teste personagens heroi senhaforte123
 go run ./cmd/cliente-teste jogar heroi senhaforte123 <id>
+```
+
+## Testes automáticos
+
+```bash
+cd ~/fantasy-server
+go test ./...                                   # inclui o simulador de balanceamento
+go test -v -run Simulador ./internal/mundo/     # mostra quanto tempo cada classe leva para matar um mob
 ```
 
 ## Nunca compartilhe

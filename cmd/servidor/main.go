@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"fantasy/servidor/internal/auditoria"
 	"fantasy/servidor/internal/auth"
@@ -48,13 +49,42 @@ func rodar() error {
 	if err != nil {
 		return err
 	}
+	audit := auditoria.Novo(db)
+	pers := personagem.NovoServico(db)
 	vila := mundo.Novo(&mundo.VilaInicial)
+	vila.Anotar = func(evento string, personagemID int64, detalhes map[string]any) {
+		if detalhes == nil {
+			detalhes = map[string]any{}
+		}
+		detalhes["personagem"] = personagemID
+		go audit.Anotar(evento, 0, "servidor", detalhes) // fora da trava do mundo
+	}
 	go vila.Rodar(ctx)
-	srv, err := rede.NovoServidor(servicoAuth, personagem.NovoServico(db), vila, auditoria.Novo(db), cfg.CertArquivo, cfg.ChaveArquivo, cfg.MaxConexoesPorIP)
+	go salvarPeriodicamente(ctx, vila, pers)
+	srv, err := rede.NovoServidor(servicoAuth, pers, vila, audit, cfg.CertArquivo, cfg.ChaveArquivo, cfg.MaxConexoesPorIP)
 	if err != nil {
 		return err
 	}
 	err = srv.Escutar(ctx, cfg.Endereco)
 	slog.Info("servidor desligado")
 	return err
+}
+
+// salvarPeriodicamente grava todos os personagens no jogo a cada minuto,
+// para que uma queda do servidor perca no máximo 1 minuto de progresso.
+func salvarPeriodicamente(ctx context.Context, m *mundo.Mundo, p *personagem.Servico) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			c, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			if err := p.SalvarVarios(c, m.Fichas()); err != nil {
+				slog.Error("falha no salvamento periódico", "erro", err)
+			}
+			cancel()
+		}
+	}
 }

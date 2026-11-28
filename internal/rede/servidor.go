@@ -179,10 +179,10 @@ func (s *Servidor) atender(ctx context.Context, conn *tls.Conn, ip string) {
 		if personagemAtivo == 0 {
 			return
 		}
-		if x, z, ok := s.mundo.Sair(personagemAtivo); ok {
+		if ficha, ok := s.mundo.Sair(personagemAtivo); ok {
 			c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if err := s.pers.SalvarPosicao(c, personagemAtivo, x, z); err != nil {
-				slog.Error("falha ao salvar posição", "personagem", personagemAtivo, "erro", err)
+			if err := s.pers.Salvar(c, ficha); err != nil {
+				slog.Error("falha ao salvar personagem", "personagem", personagemAtivo, "erro", err)
 			}
 			cancel()
 			s.audit.Anotar("personagem_saiu", contaID, ip, map[string]any{"personagem": personagemAtivo})
@@ -290,7 +290,7 @@ func (s *Servidor) atender(ctx context.Context, conn *tls.Conn, ip string) {
 				var escolhido personagem.Personagem
 				escolhido, err = s.pers.Escolher(opCtx, contaID, p.PersonagemID)
 				if err == nil {
-					err = s.mundo.Entrar(escolhido.ID, escolhido.Nome, escolhido.Classe, escolhido.X, escolhido.Z, enviar)
+					err = s.mundo.Entrar(escolhido.Dados(), enviar)
 				}
 				if err == nil {
 					r.Personagem = &escolhido
@@ -317,6 +317,16 @@ func (s *Servidor) atender(ctx context.Context, conn *tls.Conn, ip string) {
 				break
 			}
 			continue // movimento não tem resposta: o resultado chega no "estado"
+
+		case "atacar", "usar_skill", "melhorar_skill", "usar_item", "equipar", "desequipar", "descartar",
+			"falar_npc", "aceitar_missao", "entregar_missao", "abandonar_missao", "comprar", "reparar",
+			"renascer", "grupo_convidar", "grupo_aceitar", "grupo_sair", "ficha":
+			if personagemAtivo == 0 {
+				r.Erro = "escolha um personagem primeiro"
+				break
+			}
+			r.Dados, r.Erro = s.acaoJogo(personagemAtivo, p)
+			r.OK = r.Erro == ""
 
 		default:
 			r.Erro = "tipo de mensagem desconhecido"
@@ -350,4 +360,49 @@ func ipDe(c net.Conn) string {
 		return c.RemoteAddr().String()
 	}
 	return host
+}
+
+// acaoJogo encaminha os pedidos de jogo ao mundo. O mundo confere tudo
+// (alcance, recarga, mana, itens) e devolve o erro para mostrar ao jogador.
+func (s *Servidor) acaoJogo(id int64, p Pedido) (any, string) {
+	m := s.mundo
+	switch p.Tipo {
+	case "atacar":
+		return nil, m.Atacar(id, p.Alvo)
+	case "usar_skill":
+		return nil, m.UsarSkill(id, p.Skill, p.Alvo)
+	case "melhorar_skill":
+		return nil, m.MelhorarSkill(id, p.Skill)
+	case "usar_item":
+		return nil, m.UsarItem(id, p.Slot)
+	case "equipar":
+		return nil, m.Equipar(id, p.Slot)
+	case "desequipar":
+		return nil, m.Desequipar(id, p.Equip)
+	case "descartar":
+		return nil, m.Descartar(id, p.Slot)
+	case "falar_npc":
+		return m.FalarNPC(id, p.NPC)
+	case "aceitar_missao":
+		return nil, m.AceitarMissao(id, p.Missao, p.NPC)
+	case "entregar_missao":
+		return nil, m.EntregarMissao(id, p.Missao, p.NPC)
+	case "abandonar_missao":
+		return nil, m.AbandonarMissao(id, p.Missao)
+	case "comprar":
+		return nil, m.Comprar(id, p.NPC, p.Item, p.Qtd)
+	case "reparar":
+		return nil, m.Reparar(id, p.NPC)
+	case "renascer":
+		return nil, m.Renascer(id)
+	case "grupo_convidar":
+		return nil, m.ConvidarGrupo(id, p.Nome)
+	case "grupo_aceitar":
+		return nil, m.AceitarGrupo(id)
+	case "grupo_sair":
+		return nil, m.SairGrupo(id)
+	case "ficha":
+		return nil, m.PedirFicha(id)
+	}
+	return nil, "tipo de mensagem desconhecido"
 }

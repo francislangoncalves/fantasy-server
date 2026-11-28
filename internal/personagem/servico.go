@@ -5,6 +5,7 @@ package personagem
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"fantasy/servidor/internal/jogo"
+	"fantasy/servidor/internal/mundo"
 )
 
 const MaxPorConta = 3
@@ -50,6 +52,8 @@ type Personagem struct {
 	X      float64 `json:"x"`
 	Y      float64 `json:"y"`
 	Z      float64 `json:"z"`
+
+	Progresso jogo.Progresso `json:"-"`
 }
 
 type Servico struct{ db *pgxpool.Pool }
@@ -69,12 +73,16 @@ func validarNome(nome string) error {
 	return nil
 }
 
-const colunas = `id, nome, classe, nivel, xp, hp, hp_max, mp, mp_max, ouro, mapa, pos_x, pos_y, pos_z`
+const colunas = `id, nome, classe, nivel, xp, hp, hp_max, mp, mp_max, ouro, mapa, pos_x, pos_y, pos_z, progresso`
 
 func ler(l pgx.Row) (Personagem, error) {
 	var p Personagem
+	var prog []byte
 	err := l.Scan(&p.ID, &p.Nome, &p.Classe, &p.Nivel, &p.XP, &p.HP, &p.HPMax,
-		&p.MP, &p.MPMax, &p.Ouro, &p.Mapa, &p.X, &p.Y, &p.Z)
+		&p.MP, &p.MPMax, &p.Ouro, &p.Mapa, &p.X, &p.Y, &p.Z, &prog)
+	if err == nil && len(prog) > 0 {
+		err = json.Unmarshal(prog, &p.Progresso)
+	}
 	return p, err
 }
 
@@ -148,10 +156,28 @@ func (s *Servico) Escolher(ctx context.Context, contaID, personagemID int64) (Pe
 	return p, err
 }
 
-// SalvarPosicao grava onde o personagem estava ao sair do jogo.
-func (s *Servico) SalvarPosicao(ctx context.Context, id int64, x, z float64) error {
-	_, err := s.db.Exec(ctx, `UPDATE personagens SET pos_x = $2, pos_z = $3 WHERE id = $1`, id, x, z)
+// Salvar grava o estado do personagem (ao sair e a cada minuto).
+func (s *Servico) Salvar(ctx context.Context, f mundo.Ficha) error {
+	_, err := s.db.Exec(ctx, `UPDATE personagens SET nivel = $2, xp = $3, hp = $4, hp_max = $5, mp = $6, mp_max = $7,
+		ouro = $8, pos_x = $9, pos_z = $10, progresso = $11 WHERE id = $1`,
+		f.ID, f.Nivel, f.XP, max(0, f.HP), max(1, f.HPMax), max(0, f.MP), max(0, f.MPMax), max(0, f.Ouro), f.X, f.Z, f.Progresso)
 	return err
+}
+
+// SalvarVarios grava várias fichas de uma vez (salvamento periódico).
+func (s *Servico) SalvarVarios(ctx context.Context, fichas []mundo.Ficha) error {
+	for _, f := range fichas {
+		if err := s.Salvar(ctx, f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Dados converte para o formato que o mundo usa ao entrar.
+func (p Personagem) Dados() mundo.DadosEntrada {
+	return mundo.DadosEntrada{ID: p.ID, Nome: p.Nome, Classe: p.Classe, Nivel: p.Nivel, XP: p.XP,
+		HP: p.HP, MP: p.MP, Ouro: p.Ouro, X: p.X, Z: p.Z, Progresso: p.Progresso}
 }
 
 // ErroConhecido diz se o erro pode ser mostrado ao jogador.

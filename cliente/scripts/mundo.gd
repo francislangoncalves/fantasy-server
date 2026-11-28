@@ -11,6 +11,7 @@ signal sair
 const Personagem := preload("res://scripts/personagem.gd")
 const Mob := preload("res://scripts/mob.gd")
 const Hud := preload("res://scripts/hud.gd")
+const Cenario := preload("res://scripts/cenario.gd")
 
 const VELOCIDADE := 5.0  # igual ao servidor
 const RAIO := 0.4        # igual ao servidor
@@ -42,16 +43,26 @@ var camera: Camera3D
 var sol: DirectionalLight3D
 var ambiente: Environment
 var yaw := 0.5
-var pitch := 0.8
-var distancia := 13.0
+var pitch := 0.6
+var distancia := 10.0
 var girando := false
 
 var ultima_dir := Vector2.ZERO
 var tempo_envio := 0.0
 var tempo_ping := 0.0
 var dir_auto := Vector2.ZERO  # usado só no teste automático
+# Andar com clique: até um ponto do chão, ou seguindo um mob/NPC.
+var andando_clique := false
+var destino := Vector3.ZERO
+var seguir_id := 0
+var seguir_npc := ""
+var _marcador: MeshInstance3D
+var _preso_t := 0.0
+var _hover_t := 0.0
+var _hover: Node3D
+var _dist_cam := 10.0
 var _zona_atual := ""
-var _mats := {}
+var cenario: Node3D
 
 
 func iniciar(m: Dictionary, id: int, pos: Vector3, dados: Dictionary) -> void:
@@ -75,6 +86,7 @@ func iniciar(m: Dictionary, id: int, pos: Vector3, dados: Dictionary) -> void:
 	hud = Hud.new()
 	add_child(hud)
 	hud.configurar(dados)
+	hud.minimapa.mundo = self
 	hud.sair_do_jogo.connect(func(): sair.emit())
 	hud.parar_para_conjurar.connect(_parar)
 	hud.mensagem("Bem-vindo a %s! Fale com a Anciã Mirela (tecla T perto dela)." % m.get("nome", "Aurora"), "missao")
@@ -84,213 +96,12 @@ func iniciar(m: Dictionary, id: int, pos: Vector3, dados: Dictionary) -> void:
 
 # ------------------------------------------------------------------ cenário
 
-func _material(cor: Color) -> StandardMaterial3D:
-	if _mats.has(cor):
-		return _mats[cor]
-	var mt := StandardMaterial3D.new()
-	mt.albedo_color = cor
-	mt.roughness = 0.9
-	_mats[cor] = mt
-	return mt
-
-
-func _peca(mesh: Mesh, pos: Vector3, cor: Color, rot_y := 0.0) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	mi.mesh = mesh
-	mi.position = pos
-	mi.rotation.y = rot_y
-	mi.material_override = _material(cor)
-	add_child(mi)
-	return mi
-
-
-func _caixa(tam: Vector3, pos: Vector3, cor: Color) -> MeshInstance3D:
-	var b := BoxMesh.new()
-	b.size = tam
-	return _peca(b, pos, cor)
-
-
-func _cilindro_mesh(r_topo: float, r_base: float, altura: float, lados := 8) -> CylinderMesh:
-	var c := CylinderMesh.new()
-	c.top_radius = r_topo
-	c.bottom_radius = r_base
-	c.height = altura
-	c.radial_segments = lados
-	c.rings = 1
-	return c
-
-
 func _cenario() -> void:
-	ambiente = Environment.new()
-	ambiente.background_mode = Environment.BG_COLOR
-	ambiente.background_color = Color(0.58, 0.77, 0.95)
-	ambiente.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	ambiente.ambient_light_color = Color(0.8, 0.85, 0.95)
-	ambiente.ambient_light_energy = 0.6
-	ambiente.fog_enabled = true
-	ambiente.fog_light_color = Color(0.68, 0.8, 0.93)
-	ambiente.fog_density = 0.006
-	var we := WorldEnvironment.new()
-	we.environment = ambiente
-	add_child(we)
-
-	sol = DirectionalLight3D.new()
-	sol.rotation_degrees = Vector3(-55, 35, 0)
-	sol.light_energy = 1.1
-	sol.directional_shadow_max_distance = 30
-	sol.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-	add_child(sol)
-
-	var chao := PlaneMesh.new()
-	chao.size = Vector2(limite * 2 + 80, limite * 2 + 80)
-	var mchao := _peca(chao, Vector3.ZERO, Color(0.42, 0.63, 0.3))
-	mchao.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-
-	# Zonas: um tom de chão diferente para cada região
-	for z in zonas:
-		var q := PlaneMesh.new()
-		q.size = Vector2(float(z.get("l", 10)), float(z.get("p", 10)))
-		var cor := Color.from_string(str(z.get("cor", "#6aa84f")), Color(0.42, 0.63, 0.3))
-		var mz := _peca(q, Vector3(float(z.get("x", 0)), 0.004, float(z.get("z", 0))), cor)
-		mz.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	# Caminhos de terra em cruz
-	var terra := Color(0.74, 0.63, 0.45)
-	var c1 := _caixa(Vector3(4, 0.02, limite * 2), Vector3(0, 0.012, 0), terra)
-	var c2 := _caixa(Vector3(limite * 2, 0.02, 4), Vector3(0, 0.013, 0), terra)
-	c1.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	c2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	# Borda do mundo
-	var madeira := Color(0.45, 0.3, 0.18)
-	for s in [-1, 1]:
-		_caixa(Vector3(limite * 2, 1.2, 0.4), Vector3(0, 0.6, s * limite), madeira)
-		_caixa(Vector3(0.4, 1.2, limite * 2), Vector3(s * limite, 0.6, 0), madeira)
-
-	var arvores: Array = []
-	for o in obstaculos:
-		var x := float(o["x"])
-		var z := float(o["z"])
-		var l := float(o["l"])
-		var p := float(o["p"])
-		match str(o["tipo"]):
-			"casa":
-				_caixa(Vector3(l, 2.6, p), Vector3(x, 1.3, z), Color(0.93, 0.86, 0.7))
-				var telhado := PrismMesh.new()
-				telhado.size = Vector3(l + 0.6, 1.6, p + 0.6)
-				_peca(telhado, Vector3(x, 3.4, z), Color(0.65, 0.25, 0.2))
-				_caixa(Vector3(1.0, 1.7, 0.1), Vector3(x, 0.85, z + p / 2 + 0.05), madeira)
-			"poco":
-				_peca(_cilindro_mesh(l / 2, l / 2, 0.9, 10), Vector3(x, 0.45, z), Color(0.55, 0.55, 0.58))
-				_peca(_cilindro_mesh(l / 2 - 0.2, l / 2 - 0.2, 0.05, 10), Vector3(x, 0.91, z), Color(0.15, 0.3, 0.5))
-			"pedra":
-				var s := SphereMesh.new()
-				s.radial_segments = 7
-				s.rings = 3
-				var pedra := _peca(s, Vector3(x, 0.55, z), Color(0.5, 0.5, 0.52))
-				pedra.scale = Vector3(l, 1.3, p)
-			"arvore":
-				arvores.append(o)
-			"cerca":
-				_caixa(Vector3(l, 1.1, p), Vector3(x, 0.55, z), madeira)
-				_caixa(Vector3(l + 0.1, 0.12, p + 0.1), Vector3(x, 1.12, z), madeira.darkened(0.25))
-			"ruina":
-				var pedra_r := Color(0.6, 0.58, 0.55)
-				var semente := absi(int(x * 7.0 + z * 13.0))
-				var n := maxi(2, int(l * p / 6.0))
-				for i in mini(n, 6):
-					var px := x + (fmod(float(semente * (i + 1) * 31), l) - l / 2) * 0.8
-					var pz := z + (fmod(float(semente * (i + 3) * 17), p) - p / 2) * 0.8
-					var h := 1.0 + fmod(float(semente * (i + 7)), 3.0)
-					_caixa(Vector3(0.9, h, 0.9), Vector3(px, h / 2, pz), pedra_r)
-				_caixa(Vector3(l, 0.3, p), Vector3(x, 0.15, z), pedra_r.darkened(0.15))
-			"altar":
-				_caixa(Vector3(l, 0.5, p), Vector3(x, 0.25, z), Color(0.75, 0.73, 0.7))
-				_cristal(Vector3(x, 0.5, z))
-			_:
-				_caixa(Vector3(l, 1.5, p), Vector3(x, 0.75, z), Color.GRAY)
-	var altar = mapa.get("altar", null)
-	if altar is Dictionary:
-		var tem := false
-		for o in obstaculos:
-			if str(o["tipo"]) == "altar":
-				tem = true
-		if not tem:
-			_cristal(Vector3(float(altar.get("x", 0)), 0, float(altar.get("z", 0))))
-	_floresta(arvores)
-	_decoracao()
-
-
-func _cristal(pos: Vector3) -> void:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(0.5, 0.95, 1.0)
-	m.emission_enabled = true
-	m.emission = Color(0.3, 0.8, 1.0)
-	m.emission_energy_multiplier = 1.5
-	var mi := MeshInstance3D.new()
-	var prisma := _cilindro_mesh(0.0, 0.45, 1.6, 6)
-	mi.mesh = prisma
-	mi.material_override = m
-	mi.position = pos + Vector3(0, 1.8, 0)
-	add_child(mi)
-	var mi2 := MeshInstance3D.new()
-	mi2.mesh = _cilindro_mesh(0.45, 0.0, 0.8, 6)
-	mi2.material_override = m
-	mi2.position = pos + Vector3(0, 0.6, 0)
-	add_child(mi2)
-	var tw := mi.create_tween().set_loops()
-	tw.tween_property(mi, "rotation:y", TAU, 6.0).from(0.0)
-
-
-# Árvores repetidas com MultiMesh: centenas de árvores = 3 chamadas de desenho.
-func _floresta(arvores: Array) -> void:
-	if arvores.is_empty():
-		return
-	var partes := [
-		[_cilindro_mesh(0.2, 0.28, 2.0, 6), Color(0.4, 0.27, 0.15), 1.0],
-		[_cilindro_mesh(0.0, 1.6, 2.6, 7), Color(0.2, 0.45, 0.22), 3.0],
-		[_cilindro_mesh(0.0, 1.2, 2.0, 7), Color(0.24, 0.52, 0.26), 4.2],
-	]
-	for parte in partes:
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = parte[0]
-		mm.instance_count = arvores.size()
-		for i in arvores.size():
-			var o: Dictionary = arvores[i]
-			var esc := clampf(float(o["l"]) / 1.5, 0.7, 1.8)
-			var t := Transform3D(Basis().scaled(Vector3.ONE * esc), Vector3(float(o["x"]), parte[2] * esc, float(o["z"])))
-			mm.set_instance_transform(i, t)
-		var mmi := MultiMeshInstance3D.new()
-		mmi.multimesh = mm
-		mmi.material_override = _material(parte[1])
-		add_child(mmi)
-
-
-# Tufos de grama e flores (decoração, sem colisão), com distância de visão.
-func _decoracao() -> void:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 2026
-	var tufo := _cilindro_mesh(0.0, 0.18, 0.35, 4)
-	var flor := SphereMesh.new()
-	flor.radius = 0.08
-	flor.height = 0.16
-	flor.radial_segments = 5
-	flor.rings = 2
-	for item in [[tufo, Color(0.33, 0.55, 0.25), 1400, 0.17], [flor, Color(1, 0.85, 0.35), 300, 0.12], [flor, Color(0.95, 0.55, 0.7), 300, 0.12]]:
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = item[0]
-		mm.instance_count = item[2]
-		for i in item[2]:
-			var x := rng.randf_range(-limite + 2, limite - 2)
-			var z := rng.randf_range(-limite + 2, limite - 2)
-			if absf(x) < 2.5 or absf(z) < 2.5:
-				x += 6.0
-			mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3(x, item[3], z)))
-		var mmi := MultiMeshInstance3D.new()
-		mmi.multimesh = mm
-		mmi.material_override = _material(item[1])
-		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(mmi)
+	cenario = Cenario.new()
+	add_child(cenario)
+	cenario.montar(mapa)
+	ambiente = cenario.ambiente
+	sol = cenario.sol
 
 
 func _criar_npcs() -> void:
@@ -308,7 +119,7 @@ func _criar_npcs() -> void:
 func _aplicar_opcoes() -> void:
 	sol.shadow_enabled = Opcoes.sombras
 	camera.far = Opcoes.distancia_m() + 25.0
-	ambiente.fog_density = {"curta": 0.012, "media": 0.007, "longa": 0.004}.get(Opcoes.distancia, 0.007)
+	cenario.ajustar_distancia(Opcoes.distancia_m())
 
 
 # ------------------------------------------------------------------ movimento
@@ -364,9 +175,63 @@ func _ler_direcao() -> Vector2:
 	if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT):
 		lado -= 1
 	var v := Vector2(-sin(yaw), -cos(yaw)) * frente + Vector2(cos(yaw), -sin(yaw)) * lado
-	if v.length() > 1.0:
-		v = v.normalized()
-	return v
+	if v != Vector2.ZERO:
+		_cancelar_clique()
+		return v.normalized()
+	return _direcao_clique()
+
+
+func _direcao_clique() -> Vector2:
+	if not andando_clique:
+		return Vector2.ZERO
+	var alvo_p := destino
+	var parar := 0.25
+	if seguir_id != 0:
+		var m: Node3D = _ent(seguir_id)
+		if m == null or (seguir_id < 0 and m.morto):
+			_cancelar_clique()
+			return Vector2.ZERO
+		alvo_p = m.position
+		parar = _alcance() + (m.raio * 0.8 if seguir_id < 0 else 0.0)
+	elif seguir_npc != "":
+		alvo_p = npcs[seguir_npc].position
+		parar = 3.5
+	var d := Vector2(alvo_p.x - meu_no.position.x, alvo_p.z - meu_no.position.z)
+	if d.length() <= parar:
+		var id := seguir_id
+		var npc := seguir_npc
+		_cancelar_clique()
+		if id < 0:
+			Rede.enviar({"tipo": "atacar", "alvo": id})
+		elif npc != "":
+			Rede.enviar({"tipo": "falar_npc", "npc": npc})
+		return Vector2.ZERO
+	return d.normalized()
+
+
+func _alcance() -> float:
+	return maxf(1.5, float(ALCANCE.get(meus_dados.get("classe", ""), 2.0)) - 0.3)
+
+
+func _cancelar_clique() -> void:
+	andando_clique = false
+	seguir_id = 0
+	seguir_npc = ""
+	_preso_t = 0.0
+	if _marcador:
+		_marcador.queue_free()
+		_marcador = null
+
+
+func _andar_ate(p: Vector3) -> void:
+	_cancelar_clique()
+	if morto:
+		return
+	destino = Vector3(clampf(p.x, -limite + 1, limite - 1), 0, clampf(p.z, -limite + 1, limite - 1))
+	andando_clique = true
+	_marcador = Efeitos.anel_selecao(Color(0.4, 1.0, 0.5), 0.45)
+	add_child(_marcador)
+	_marcador.position = destino + Vector3(0, 0.03, 0)
 
 
 # ------------------------------------------------------------------ quadro
@@ -382,7 +247,13 @@ func _process(delta: float) -> void:
 
 	var dir := _ler_direcao()
 	if dir != Vector2.ZERO:
+		var antes := meu_no.position
 		_mover_local(dir, delta)
+		# Andando por clique e bateu num obstáculo: desiste.
+		if andando_clique and delta > 0.0:
+			_preso_t = _preso_t + delta if antes.distance_to(meu_no.position) < VELOCIDADE * delta * 0.3 else 0.0
+			if _preso_t > 0.4:
+				_cancelar_clique()
 		meu_no.rotation.y = lerp_angle(meu_no.rotation.y, atan2(dir.x, dir.y), 1.0 - exp(-15.0 * delta))
 	elif alvo != 0 and _ent(alvo) != null:
 		# Parado e com alvo: vira para ele
@@ -421,8 +292,18 @@ func _process(delta: float) -> void:
 	for id in npcs:
 		npcs[id].atualizar_lod(npcs[id].position.distance_to(meu_no.position), delta)
 
+	_hover_t += delta
+	if _hover_t > 0.08:
+		_hover_t = 0.0
+		_atualizar_hover()
+	if _marcador:
+		_marcador.rotation.y += delta * 2.0
+
 	var foco := meu_no.position + Vector3(0, 1.2, 0)
-	camera.position = foco + Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch)) * distancia
+	var dir_cam := Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
+	var dist_real := _dist_camera(foco, dir_cam, distancia)
+	_dist_cam = lerpf(_dist_cam, dist_real, 1.0 - exp(-(20.0 if dist_real < _dist_cam else 4.0) * delta))
+	camera.position = foco + dir_cam * _dist_cam
 	camera.look_at(foco, Vector3.UP)
 
 	hud.atualizar_alvo(_info_alvo())
@@ -454,6 +335,35 @@ func _info_alvo() -> Dictionary:
 	return {"nome": j.get("nome", "?"), "nivel": j.get("nivel", 1), "hp": j.get("hp", 0), "hp_max": j.get("hp_max", 1)}
 
 
+# Aproxima a câmera quando uma casa fica entre ela e o personagem.
+func _dist_camera(foco: Vector3, d: Vector3, dist: float) -> float:
+	var melhor := dist
+	for o in obstaculos:
+		if str(o["tipo"]) != "casa":
+			continue
+		var x0 := float(o["x"]) - float(o["l"]) / 2 - 0.6
+		var x1 := float(o["x"]) + float(o["l"]) / 2 + 0.6
+		var z0 := float(o["z"]) - float(o["p"]) / 2 - 0.6
+		var z1 := float(o["z"]) + float(o["p"]) / 2 + 0.6
+		var t0 := 0.0
+		var t1 := dist
+		var ok := true
+		for eixo in [[foco.x, d.x, x0, x1], [foco.z, d.z, z0, z1]]:
+			var p0: float = eixo[0]
+			var v: float = eixo[1]
+			if absf(v) < 0.0001:
+				if p0 < eixo[2] or p0 > eixo[3]:
+					ok = false
+				continue
+			var ta: float = (eixo[2] - p0) / v
+			var tb: float = (eixo[3] - p0) / v
+			t0 = maxf(t0, minf(ta, tb))
+			t1 = minf(t1, maxf(ta, tb))
+		if ok and t0 <= t1 and foco.y + d.y * t0 < 7.5:
+			melhor = minf(melhor, maxf(4.0, t0 - 0.3))
+	return melhor
+
+
 # ------------------------------------------------------------------ entrada
 
 func _unhandled_input(e: InputEvent) -> void:
@@ -463,7 +373,7 @@ func _unhandled_input(e: InputEvent) -> void:
 		elif e.button_index == MOUSE_BUTTON_WHEEL_UP and e.pressed:
 			distancia = maxf(4.0, distancia - 1.0)
 		elif e.button_index == MOUSE_BUTTON_WHEEL_DOWN and e.pressed:
-			distancia = minf(28.0, distancia + 1.0)
+			distancia = minf(22.0, distancia + 1.0)
 		elif e.button_index == MOUSE_BUTTON_LEFT and e.pressed:
 			_clicar(e.position)
 	elif e is InputEventMouseMotion and girando:
@@ -525,7 +435,8 @@ func _selecionar(id: int) -> void:
 		novo.selecionar(true)
 
 
-func _clicar(pos_tela: Vector2) -> void:
+# Mob, jogador ou NPC sob o ponto da tela: [id, npc] (0 e "" se nada).
+func _entidade_em(pos_tela: Vector2) -> Array:
 	var melhor_d := 50.0
 	var melhor_id := 0
 	var melhor_npc := ""
@@ -551,6 +462,30 @@ func _clicar(pos_tela: Vector2) -> void:
 			melhor_d = d
 			melhor_npc = id
 			melhor_id = 0
+	return [melhor_id, melhor_npc]
+
+
+func _atualizar_hover() -> void:
+	var r := _entidade_em(get_viewport().get_mouse_position())
+	var no: Node3D = null
+	if r[1] != "":
+		no = npcs[r[1]]
+	elif r[0] != 0:
+		no = _ent(r[0])
+	if no == _hover:
+		return
+	if is_instance_valid(_hover):
+		_hover.destaque = false
+	_hover = no
+	if no:
+		no.destaque = true
+	Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND if no else Input.CURSOR_ARROW)
+
+
+func _clicar(pos_tela: Vector2) -> void:
+	var r := _entidade_em(pos_tela)
+	var melhor_id: int = r[0]
+	var melhor_npc: String = r[1]
 	if melhor_npc != "":
 		_falar_npc(melhor_npc)
 		return
@@ -558,6 +493,11 @@ func _clicar(pos_tela: Vector2) -> void:
 		# Clique no próprio personagem seleciona você (útil para curas)
 		if camera.unproject_position(meu_no.position + Vector3(0, 0.9, 0)).distance_to(pos_tela) < 40:
 			_selecionar(meu_id)
+			return
+		# Clique no chão: anda até lá.
+		var p = Plane(Vector3.UP, 0).intersects_ray(camera.project_ray_origin(pos_tela), camera.project_ray_normal(pos_tela))
+		if p != null:
+			_andar_ate(p)
 		return
 	if melhor_id == alvo and melhor_id < 0:
 		_atacar()
@@ -588,12 +528,21 @@ func _atacar() -> void:
 	if alvo >= 0:
 		hud.mensagem("Selecione um monstro (clique nele ou aperte Tab).", "erro")
 		return
+	var m: Node3D = _ent(alvo)
+	if m and Vector2(m.position.x - meu_no.position.x, m.position.z - meu_no.position.z).length() > _alcance() + m.raio:
+		# Longe: anda até ficar no alcance e então ataca.
+		_cancelar_clique()
+		andando_clique = true
+		seguir_id = alvo
+		return
 	Rede.enviar({"tipo": "atacar", "alvo": alvo})
 
 
 func _falar_npc(id: String) -> void:
 	if npcs[id].position.distance_to(meu_no.position) > 4.5:
-		hud.mensagem("Chegue mais perto de %s para conversar." % info_npc[id].get("nome", id), "erro")
+		_cancelar_clique()
+		andando_clique = true
+		seguir_npc = id
 		return
 	Rede.enviar({"tipo": "falar_npc", "npc": id})
 
@@ -676,6 +625,8 @@ func aplicar_estado(d: Dictionary) -> void:
 	if e is Dictionary:
 		var estava_morto := morto
 		morto = e.get("morto", false)
+		if morto:
+			_cancelar_clique()
 		meu_no.definir_vida(int(e.get("hp", 1)), int(e.get("hp_max", 1)), morto)
 		if int(e.get("nivel", 1)) > 0:
 			meu_no.definir_nome(meus_dados.get("nome", ""), int(e.get("nivel", 1)))

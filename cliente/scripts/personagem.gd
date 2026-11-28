@@ -39,6 +39,7 @@ var _anel: MeshInstance3D
 var _ultima_pos := Vector3.ZERO
 var _lod_tempo := 0.0
 var _longe := false
+var destaque := false        # mouse em cima: mostra o nome
 
 
 func configurar(nome: String, cls: String, e_eu: bool, nivel: int = 0, subtitulo: String = "") -> void:
@@ -238,6 +239,8 @@ func _process(delta: float) -> void:
 
 # Personagens longe (mais de 30 m) animam a 10 quadros por segundo.
 func atualizar_lod(dist: float, delta: float) -> void:
+	# Nomes só de quem está perto, selecionado ou com o mouse em cima.
+	_rotulo.visible = eu or destaque or _anel != null or dist < (16.0 if classe.begins_with("npc_") else 20.0)
 	if _ap == null:
 		return
 	var longe := dist > 30.0

@@ -67,14 +67,19 @@ func numero(mundo: Node3D, pos: Vector3, texto: String, cor: Color, grande := fa
 	l.text = texto
 	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	l.no_depth_test = true
-	l.font_size = 64 if grande else 44
+	l.font_size = 80 if grande else 56
 	l.pixel_size = 0.006
 	l.outline_size = 12
 	l.modulate = cor
 	l.position = pos + Vector3(randf_range(-0.3, 0.3), 2.3, randf_range(-0.3, 0.3))
+	if grande:
+		l.outline_modulate = Color(0.5, 0.1, 0.0)
 	mundo.add_child(l)
+	# "Pulo": nasce grande e encolhe rápido, depois sobe e some.
+	l.scale = Vector3.ONE * (2.0 if grande else 1.5)
 	var tw := l.create_tween()
 	tw.set_parallel(true)
+	tw.tween_property(l, "scale", Vector3.ONE, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	tw.tween_property(l, "position:y", l.position.y + 1.4, 1.0).set_ease(Tween.EASE_OUT)
 	tw.tween_property(l, "modulate:a", 0.0, 1.0).set_delay(0.4)
 	tw.chain().tween_callback(l.queue_free)

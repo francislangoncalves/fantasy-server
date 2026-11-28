@@ -14,6 +14,10 @@ const CORES_MSG := {"xp": Color(0.75, 0.6, 1), "item": Color(0.5, 0.9, 1), "ouro
 const SLOTS_EQUIP := ["arma", "elmo", "tronco", "botas", "anel", "amuleto"]
 const NOMES_EQUIP := {"arma": "Arma", "elmo": "Elmo", "tronco": "Tronco", "botas": "Botas", "anel": "Anel", "amuleto": "Amuleto"}
 const TECLAS := ["1", "2", "3", "4", "5", "6"]
+const Icone := preload("res://scripts/icone.gd")
+const Minimapa := preload("res://scripts/minimapa.gd")
+const OURO := Color(0.86, 0.69, 0.33)
+const FUNDO := Color(0.08, 0.09, 0.16, 0.9)
 
 var dados_personagem: Dictionary
 var ficha: Dictionary = {}
@@ -47,6 +51,12 @@ var _grupo_box: VBoxContainer
 var _morte: PanelContainer
 var _convite: PanelContainer
 var _convite_txt: Label
+var _retrato: Control
+var _nivel_txt: Label
+var _icones_skill: Array = []
+var minimapa: Control
+var _zona_txt: Label
+var _tema: Theme
 
 # janelas
 var _janelas := {}
@@ -62,6 +72,9 @@ var _menu_item: PopupMenu
 var _menu_slot := -1
 var _campo_convite: LineEdit
 
+
+var _pronta_em := {}   # skill -> instante (s) em que sai da recarga
+var _gcd_ate := 0.0
 
 func configurar(dados: Dictionary) -> void:
 	dados_personagem = dados
@@ -83,15 +96,75 @@ func _painel(pos: Vector2, tam: Vector2 = Vector2.ZERO) -> PanelContainer:
 	p.position = pos
 	if tam != Vector2.ZERO:
 		p.custom_minimum_size = tam
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.06, 0.07, 0.1, 0.78)
-	sb.set_corner_radius_all(6)
-	sb.set_content_margin_all(8)
-	sb.border_color = Color(1, 1, 1, 0.08)
-	sb.set_border_width_all(1)
-	p.add_theme_stylebox_override("panel", sb)
+	p.add_theme_stylebox_override("panel", _moldura())
+	p.theme = _obter_tema()
 	add_child(p)
 	return p
+
+
+# Moldura padrão: fundo azul-escuro com borda dourada e sombra.
+func _moldura(margem := 8, raio := 8) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = FUNDO
+	sb.set_corner_radius_all(raio)
+	sb.set_content_margin_all(margem)
+	sb.border_color = OURO
+	sb.set_border_width_all(2)
+	sb.shadow_color = Color(0, 0, 0, 0.45)
+	sb.shadow_size = 4
+	sb.shadow_offset = Vector2(0, 2)
+	return sb
+
+
+func _botao_estilo(cor: Color, borda: Color) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = cor
+	sb.set_corner_radius_all(5)
+	sb.border_color = borda
+	sb.set_border_width_all(1)
+	sb.content_margin_left = 8
+	sb.content_margin_right = 8
+	sb.content_margin_top = 4
+	sb.content_margin_bottom = 4
+	return sb
+
+
+func _obter_tema() -> Theme:
+	if _tema:
+		return _tema
+	_tema = Theme.new()
+	_tema.set_stylebox("normal", "Button", _botao_estilo(Color(0.2, 0.26, 0.45), Color(0.55, 0.47, 0.28)))
+	_tema.set_stylebox("hover", "Button", _botao_estilo(Color(0.28, 0.36, 0.6), OURO))
+	_tema.set_stylebox("pressed", "Button", _botao_estilo(Color(0.16, 0.2, 0.36), OURO.lightened(0.2)))
+	_tema.set_stylebox("disabled", "Button", _botao_estilo(Color(0.15, 0.16, 0.22), Color(0.3, 0.3, 0.35)))
+	_tema.set_stylebox("focus", "Button", StyleBoxEmpty.new())
+	_tema.set_color("font_color", "Button", Color(1, 0.96, 0.85))
+	_tema.set_color("font_hover_color", "Button", Color(1, 0.9, 0.5))
+	_tema.set_color("font_color", "Label", Color(0.95, 0.93, 0.88))
+	_tema.set_stylebox("panel", "PopupMenu", _moldura(6, 6))
+	_tema.set_stylebox("panel", "TooltipPanel", _moldura(6, 6))
+	var sep := StyleBoxLine.new()
+	sep.color = Color(OURO, 0.5)
+	sep.vertical = true
+	_tema.set_stylebox("separator", "VSeparator", sep)
+	return _tema
+
+
+func _faixa(cor: Color) -> StyleBoxTexture:
+	# Preenchimento de barra com brilho: claro em cima, escuro embaixo.
+	var g := Gradient.new()
+	g.set_color(0, cor.lightened(0.35))
+	g.set_color(1, cor.darkened(0.35))
+	g.add_point(0.45, cor)
+	var gt := GradientTexture2D.new()
+	gt.gradient = g
+	gt.fill_from = Vector2(0, 0)
+	gt.fill_to = Vector2(0, 1)
+	gt.width = 4
+	gt.height = 32
+	var sb := StyleBoxTexture.new()
+	sb.texture = gt
+	return sb
 
 
 func _barra(cor: Color, altura := 16.0) -> ProgressBar:
@@ -99,13 +172,12 @@ func _barra(cor: Color, altura := 16.0) -> ProgressBar:
 	b.show_percentage = false
 	b.custom_minimum_size = Vector2(0, altura)
 	var fundo := StyleBoxFlat.new()
-	fundo.bg_color = Color(0, 0, 0, 0.6)
+	fundo.bg_color = Color(0, 0, 0, 0.65)
 	fundo.set_corner_radius_all(3)
-	var cheio := StyleBoxFlat.new()
-	cheio.bg_color = cor
-	cheio.set_corner_radius_all(3)
+	fundo.border_color = Color(0, 0, 0, 0.8)
+	fundo.set_border_width_all(1)
 	b.add_theme_stylebox_override("background", fundo)
-	b.add_theme_stylebox_override("fill", cheio)
+	b.add_theme_stylebox_override("fill", _faixa(cor))
 	return b
 
 
@@ -148,16 +220,45 @@ func _ancorar(c: Control, ax: float, ay: float, offset: Vector2) -> void:
 # ------------------------------------------------------------------ fixos
 
 func _montar_status() -> void:
-	var p := _painel(Vector2(12, 12), Vector2(270, 0))
+	var p := _painel(Vector2(12, 12), Vector2(300, 0))
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 10)
+	p.add_child(hb)
+	# Retrato: emblema da classe num círculo dourado, com o nível embaixo.
+	var moldura_r := Control.new()
+	moldura_r.custom_minimum_size = Vector2(68, 68)
+	hb.add_child(moldura_r)
+	var aro := Panel.new()
+	var sb_aro := StyleBoxFlat.new()
+	sb_aro.bg_color = OURO
+	sb_aro.set_corner_radius_all(34)
+	aro.add_theme_stylebox_override("panel", sb_aro)
+	aro.size = Vector2(68, 68)
+	moldura_r.add_child(aro)
+	_retrato = Icone.new(dados_personagem.get("classe", ""), true)
+	_retrato.position = Vector2(3, 3)
+	_retrato.size = Vector2(62, 62)
+	moldura_r.add_child(_retrato)
+	var selo := PanelContainer.new()
+	var sb_selo := _moldura(2, 9)
+	sb_selo.shadow_size = 0
+	sb_selo.content_margin_left = 6
+	sb_selo.content_margin_right = 6
+	selo.add_theme_stylebox_override("panel", sb_selo)
+	selo.position = Vector2(18, 54)
+	moldura_r.add_child(selo)
+	_nivel_txt = _rotulo("1", 12, Color(1, 0.9, 0.5))
+	selo.add_child(_nivel_txt)
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 4)
-	p.add_child(v)
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hb.add_child(v)
 	_nome = _rotulo("", 16, Color(1, 0.88, 0.3))
 	v.add_child(_nome)
-	_hp = _barra(Color(0.78, 0.2, 0.2))
+	_hp = _barra(Color(0.85, 0.22, 0.25), 18)
 	v.add_child(_hp)
 	_hp_txt = _texto_sobre(_hp)
-	_mp = _barra(Color(0.25, 0.45, 0.9))
+	_mp = _barra(Color(0.25, 0.5, 0.95), 14)
 	v.add_child(_mp)
 	_mp_txt = _texto_sobre(_mp)
 	_efeitos_txt = _rotulo("", 12, Color(0.8, 0.9, 1))
@@ -170,9 +271,9 @@ func _montar_status() -> void:
 	xp_fundo.anchor_right = 1
 	xp_fundo.anchor_top = 1
 	xp_fundo.anchor_bottom = 1
-	xp_fundo.offset_top = -10
+	xp_fundo.offset_top = -12
 	add_child(xp_fundo)
-	_xp = _barra(Color(0.6, 0.45, 0.95), 10)
+	_xp = _barra(Color(0.65, 0.45, 1.0), 12)
 	_xp.set_anchors_preset(Control.PRESET_FULL_RECT)
 	xp_fundo.add_child(_xp)
 	_xp_txt = _texto_sobre(_xp)
@@ -180,14 +281,14 @@ func _montar_status() -> void:
 
 
 func _montar_alvo() -> void:
-	_alvo_painel = _painel(Vector2.ZERO, Vector2(280, 0))
+	_alvo_painel = _painel(Vector2.ZERO, Vector2(300, 0))
 	_ancorar(_alvo_painel, 0.5, 0.0, Vector2(0, 12))
 	var v := VBoxContainer.new()
 	_alvo_painel.add_child(v)
 	_alvo_nome = _rotulo("", 15)
 	_alvo_nome.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(_alvo_nome)
-	_alvo_hp = _barra(Color(0.8, 0.2, 0.2))
+	_alvo_hp = _barra(Color(0.85, 0.22, 0.25), 16)
 	v.add_child(_alvo_hp)
 	_alvo_txt = _texto_sobre(_alvo_hp)
 	_alvo_painel.visible = false
@@ -209,15 +310,19 @@ func _montar_barra() -> void:
 	h.add_theme_constant_override("separation", 6)
 	p.add_child(h)
 	for i in 6:
-		var b := Button.new()
-		b.custom_minimum_size = Vector2(58, 58)
-		b.clip_text = true
-		b.add_theme_font_size_override("font_size", 10)
+		var b := _slot()
 		b.pressed.connect(usar_skill.bind(i))
-		b.focus_mode = Control.FOCUS_NONE
 		h.add_child(b)
+		var ic := Icone.new()
+		ic.set_anchors_preset(Control.PRESET_FULL_RECT)
+		ic.offset_left = 3
+		ic.offset_top = 3
+		ic.offset_right = -3
+		ic.offset_bottom = -3
+		b.add_child(ic)
+		_icones_skill.append(ic)
 		var tecla := _rotulo(TECLAS[i], 12, Color(1, 0.9, 0.5))
-		tecla.position = Vector2(3, 0)
+		tecla.position = Vector2(4, 1)
 		b.add_child(tecla)
 		var rec := _rotulo("", 20)
 		rec.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -228,18 +333,53 @@ func _montar_barra() -> void:
 		_rec_txt.append(rec)
 	h.add_child(VSeparator.new())
 	for info in [["Z", "pocao_vida", Color(0.85, 0.25, 0.25)], ["X", "pocao_mana", Color(0.3, 0.45, 0.95)]]:
-		var b := Button.new()
-		b.custom_minimum_size = Vector2(46, 58)
-		b.focus_mode = Control.FOCUS_NONE
-		b.add_theme_color_override("font_color", info[2])
-		b.add_theme_font_size_override("font_size", 11)
+		var b := _slot()
+		b.alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		b.vertical_icon_alignment = VERTICAL_ALIGNMENT_BOTTOM
+		b.add_theme_font_size_override("font_size", 13)
+		b.add_theme_color_override("font_outline_color", Color.BLACK)
+		b.add_theme_constant_override("outline_size", 4)
 		b.pressed.connect(usar_pocao.bind(info[1]))
+		var ic := Icone.new(info[1])
+		ic.set_anchors_preset(Control.PRESET_FULL_RECT)
+		ic.offset_left = 3
+		ic.offset_top = 3
+		ic.offset_right = -3
+		ic.offset_bottom = -3
+		b.add_child(ic)
+		var qtd := _rotulo("", 13)
+		qtd.set_anchors_preset(Control.PRESET_FULL_RECT)
+		qtd.offset_right = -5
+		qtd.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		qtd.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+		b.add_child(qtd)
+		b.set_meta("qtd", qtd)
 		b.tooltip_text = "Poção Menor de Vida (Z)" if info[1] == "pocao_vida" else "Poção Menor de Mana (X)"
 		h.add_child(b)
 		var tecla := _rotulo(info[0], 12, Color(1, 0.9, 0.5))
 		tecla.position = Vector2(3, 0)
 		b.add_child(tecla)
 		_pocoes.append(b)
+
+
+# Casa da barra de atalhos: quadrado com borda dourada.
+func _slot() -> Button:
+	var b := Button.new()
+	b.custom_minimum_size = Vector2(52, 52)
+	b.focus_mode = Control.FOCUS_NONE
+	b.clip_text = true
+	var n := StyleBoxFlat.new()
+	n.bg_color = Color(0.05, 0.06, 0.1)
+	n.set_corner_radius_all(6)
+	n.border_color = Color(0.6, 0.5, 0.3)
+	n.set_border_width_all(2)
+	var hv := n.duplicate() as StyleBoxFlat
+	hv.border_color = Color(1, 0.88, 0.5)
+	b.add_theme_stylebox_override("normal", n)
+	b.add_theme_stylebox_override("hover", hv)
+	b.add_theme_stylebox_override("pressed", hv)
+	b.add_theme_stylebox_override("disabled", n)
+	return b
 
 
 func _montar_log() -> void:
@@ -251,14 +391,25 @@ func _montar_log() -> void:
 
 
 func _montar_canto() -> void:
-	_canto = _rotulo("", 14)
+	var pm := _painel(Vector2.ZERO)
+	_ancorar(pm, 1.0, 0.0, Vector2(-12, 12))
+	var vm := VBoxContainer.new()
+	vm.add_theme_constant_override("separation", 4)
+	pm.add_child(vm)
+	_zona_txt = _rotulo("", 14, Color(1, 0.9, 0.55))
+	_zona_txt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vm.add_child(_zona_txt)
+	minimapa = Minimapa.new()
+	minimapa.custom_minimum_size = Vector2(170, 170)
+	vm.add_child(minimapa)
+	_canto = _rotulo("", 13)
 	_canto.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	add_child(_canto)
-	_ancorar(_canto, 1.0, 0.0, Vector2(-14, 12))
+	_ancorar(_canto, 1.0, 0.0, Vector2(-14, 232))
 	_rastreador = _rotulo("", 13, Color(1, 0.92, 0.7))
 	_rastreador.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	add_child(_rastreador)
-	_ancorar(_rastreador, 1.0, 0.0, Vector2(-14, 120))
+	_ancorar(_rastreador, 1.0, 0.0, Vector2(-14, 300))
 	var ajuda := _rotulo("WASD andar · Clique: selecionar (2º clique ataca) · Tab: próximo mob · F: atacar · 1-6 skills · Z/X poções · T: falar com NPC · I inventário · K skills · L missões · G grupo · O opções", 11, Color(1, 1, 1, 0.7))
 	add_child(ajuda)
 	_ancorar(ajuda, 0.5, 1.0, Vector2(0, -12))
@@ -476,7 +627,8 @@ func digitando() -> bool:
 func atualizar_eu(e: Dictionary, qtd_online: int, zona: String) -> void:
 	eu = e
 	var nivel := int(e.get("nivel", 1))
-	_nome.text = "%s  ·  %s  ·  Nível %d" % [dados_personagem.get("nome", ""), NOMES_CLASSE.get(dados_personagem.get("classe", ""), ""), nivel]
+	_nome.text = "%s   %s" % [dados_personagem.get("nome", ""), NOMES_CLASSE.get(dados_personagem.get("classe", ""), "")]
+	_nivel_txt.text = "Nv %d" % nivel
 	_hp.max_value = maxf(1, e.get("hp_max", 1))
 	_hp.value = e.get("hp", 0)
 	_hp_txt.text = "%d / %d" % [int(e.get("hp", 0)), int(e.get("hp_max", 0))]
@@ -504,6 +656,11 @@ func atualizar_eu(e: Dictionary, qtd_online: int, zona: String) -> void:
 
 	var rec: Dictionary = e.get("rec", {})
 	var gcd := float(e.get("gcd", 0))
+	var agora := Time.get_ticks_msec() / 1000.0
+	_pronta_em.clear()
+	for id in rec:
+		_pronta_em[id] = agora + float(rec[id])
+	_gcd_ate = agora + gcd
 	for i in 6:
 		var txt := ""
 		if i < barra_skills.size():
@@ -519,7 +676,8 @@ func atualizar_eu(e: Dictionary, qtd_online: int, zona: String) -> void:
 		b.modulate = Color(0.55, 0.55, 0.6) if pocao > 0.05 else Color.WHITE
 
 	_morte.visible = e.get("morto", false)
-	var linhas := [zona]
+	_zona_txt.text = zona
+	var linhas := []
 	linhas.append("Jogadores por perto: %d" % qtd_online)
 	linhas.append("Moedas: %d" % int(e.get("ouro", 0)))
 	if Opcoes.mostrar_fps:
@@ -549,17 +707,37 @@ func atualizar_alvo(info: Dictionary) -> void:
 
 
 func mensagem(texto: String, cor_nome := "sistema") -> void:
+	# Mesma mensagem seguida: só aumenta o contador "(x2)" em vez de repetir.
+	var n := _log.get_child_count()
+	if n > 0:
+		var ult: Label = _log.get_child(n - 1)
+		if ult.get_meta("texto", "") == texto and not ult.is_queued_for_deletion():
+			var vezes: int = ult.get_meta("vezes", 1) + 1
+			ult.set_meta("vezes", vezes)
+			ult.text = "%s (x%d)" % [texto, vezes]
+			ult.modulate.a = 1.0
+			var tw0: Tween = ult.get_meta("tween")
+			if tw0:
+				tw0.kill()
+			_sumir(ult)
+			return
 	var l := _rotulo(texto, 14, CORES_MSG.get(cor_nome, Color.WHITE))
+	l.set_meta("texto", texto)
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	l.custom_minimum_size = Vector2(380, 0)
 	_log.add_child(l)
 	while _log.get_child_count() > 8:
 		_log.get_child(0).queue_free()
 		_log.remove_child(_log.get_child(0))
+	_sumir(l)
+
+
+func _sumir(l: Label) -> void:
 	var tw := l.create_tween()
 	tw.tween_interval(8.0)
 	tw.tween_property(l, "modulate:a", 0.0, 1.5)
 	tw.tween_callback(l.queue_free)
+	l.set_meta("tween", tw)
 
 
 func atualizar_ficha(f: Dictionary) -> void:
@@ -572,8 +750,10 @@ func atualizar_ficha(f: Dictionary) -> void:
 		var b: Button = _botoes_skill[i]
 		if i < barra_skills.size():
 			var s: Dictionary = barra_skills[i]
-			b.text = "\n" + _abreviar(s.get("nome", ""))
+			b.text = ""
 			b.disabled = not s.get("liberada", true)
+			_icones_skill[i].definir(s.get("id", ""))
+			_icones_skill[i].modulate = Color.WHITE if s.get("liberada", true) else Color(0.35, 0.35, 0.4)
 			b.tooltip_text = "%s (grau %d)\nMP %d · recarga %ss · conjuração %ss · alcance %s m\n%s%s" % [
 				s.get("nome", ""), int(s.get("rank", 1)), int(s.get("mp", 0)), _num(s.get("recarga", 0)),
 				_num(s.get("conj", 0)), _num(s.get("alcance", 0)), s.get("desc", ""),
@@ -582,6 +762,7 @@ func atualizar_ficha(f: Dictionary) -> void:
 			b.text = ""
 			b.disabled = true
 			b.tooltip_text = ""
+			_icones_skill[i].definir("")
 	_atualizar_pocoes()
 	_atualizar_inventario()
 	_atualizar_skills()
@@ -618,7 +799,7 @@ func _atualizar_pocoes() -> void:
 		for it in ficha.get("inventario", []):
 			if it is Dictionary and it.get("b", "") == base:
 				qtd += int(it.get("q", 1))
-		_pocoes[i].text = "\n%d" % qtd
+		_pocoes[i].get_meta("qtd").text = "%d" % qtd
 
 
 func _texto_item(it: Dictionary) -> String:
@@ -860,10 +1041,22 @@ func usar_skill(i: int) -> void:
 	if not s.get("liberada", true):
 		mensagem("%s libera no nível %d." % [s.get("nome", ""), int(s.get("nivel", 1))], "erro")
 		return
+	# Ainda em recarga: ignora o aperto (o número no botão já mostra).
+	var agora := Time.get_ticks_msec() / 1000.0
+	if agora < float(_pronta_em.get(s.get("id", ""), 0.0)) - 0.1 or agora < _gcd_ate - 0.1:
+		_piscar(_botoes_skill[i])
+		return
 	if float(s.get("conj", 0)) > 0:
 		# Skills com conjuração exigem ficar parado: para antes de pedir.
 		parar_para_conjurar.emit()
 	Rede.enviar({"tipo": "usar_skill", "skill": s.get("id", ""), "alvo": alvo_id})
+
+
+func _piscar(b: Control) -> void:
+	b.pivot_offset = b.size / 2
+	var tw := b.create_tween()
+	tw.tween_property(b, "scale", Vector2(0.9, 0.9), 0.06)
+	tw.tween_property(b, "scale", Vector2.ONE, 0.08)
 
 
 func usar_pocao(base: String) -> void:

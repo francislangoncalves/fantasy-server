@@ -19,6 +19,7 @@ var _rotulo: Label3D
 var _barra: Sprite3D
 var _barra_img: Image
 var _anel: MeshInstance3D
+var destaque := false        # mouse em cima: mostra o nome
 var _t := 0.0
 var _velocidade := 0.0
 var _ultima := Vector3.ZERO
@@ -346,4 +347,5 @@ func _process(delta: float) -> void:
 
 
 func atualizar_lod(dist: float, _delta: float) -> void:
+	_rotulo.visible = not morto and (destaque or _anel != null or dist < 12.0)
 	visible = dist < Opcoes.distancia_m() + 10.0

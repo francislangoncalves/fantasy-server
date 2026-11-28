@@ -359,18 +359,13 @@ func _roteiro_teste() -> void:
 					mundo._selecionar(id)
 	if mundo.alvo != 0:
 		print("TESTE: alvo ", mundo.alvo, " ", mundo._info_alvo())
-		# Anda até o alvo
-		for i in 400:
-			var a: Node3D = mundo._ent(mundo.alvo)
-			if a == null:
+		# Anda até o alvo do mesmo jeito que o clique: segue e ataca no alcance.
+		mundo._atacar()
+		for i in 150:
+			if not mundo.andando_clique:
 				break
-			var d: Vector3 = a.position - mundo.meu_no.position
-			if d.length() < 12.0:
-				break
-			mundo.dir_auto = Vector2(d.x, d.z).normalized()
 			await get_tree().create_timer(0.1).timeout
-		mundo.dir_auto = Vector2.ZERO
-		Rede.enviar({"tipo": "atacar", "alvo": mundo.alvo})
+		print("TESTE: chegou perto do alvo (andando=", mundo.andando_clique, ", distância ", snappedf(mundo._ent(mundo.alvo).position.distance_to(mundo.meu_no.position), 0.1), " m)")
 		var espera := float(OS.get_environment("TESTE_ESPERA")) if OS.has_environment("TESTE_ESPERA") else 2.0
 		var t := 0.0
 		while t < espera:
@@ -389,11 +384,17 @@ func _roteiro_teste() -> void:
 func _demo_foto(caminho: String) -> void:
 	var Demo := load("res://scripts/demo.gd")
 	_entrar_no_mundo({"id": 1, "nome": "Aldric", "classe": "guerreiro", "nivel": 3, "x": -2, "z": -14}, Demo.mapa())
-	mundo.yaw = 0.0
-	mundo.pitch = 0.55
-	mundo.distancia = 16.0
+	# DEMO_CAM="x,z,yaw,pitch,distancia" muda o ponto de vista da foto.
+	var cam := OS.get_environment("DEMO_CAM").split(",")
+	if cam.size() == 5:
+		mundo.yaw = float(cam[2])
+		mundo.pitch = float(cam[3])
+		mundo.distancia = float(cam[4])
 	mundo.hud.atualizar_ficha(Demo.ficha())
 	mundo.aplicar_estado(Demo.estado(0))
+	if cam.size() == 5:
+		mundo.meu_no.position = Vector3(float(cam[0]), 0, float(cam[1]))
+		mundo.pos_servidor = mundo.meu_no.position
 	mundo._selecionar(-3)
 	mundo.hud.mensagem("+16 XP", "xp")
 	mundo.hud.mensagem("Você recebeu: Tufo de Musgo", "item")

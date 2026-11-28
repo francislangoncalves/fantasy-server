@@ -5,6 +5,9 @@ extends RefCounted
 
 
 static func mapa() -> Dictionary:
+	var f := FileAccess.open("res://dados/demo_mapa.json", FileAccess.READ)
+	if f:
+		return JSON.parse_string(f.get_as_text())
 	var obst: Array = [
 		{"tipo": "casa", "x": -12, "z": -10, "l": 6, "p": 5}, {"tipo": "casa", "x": 12, "z": -10, "l": 6, "p": 5},
 		{"tipo": "casa", "x": -12, "z": 12, "l": 5, "p": 6}, {"tipo": "poco", "x": 0, "z": 6, "l": 2, "p": 2},
